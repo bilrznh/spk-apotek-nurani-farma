@@ -21,17 +21,15 @@ python app.py
 ```
 
 Buka http://127.0.0.1:5000 . Pada jalan pertama aplikasi otomatis membuat database
-(`instance/apotek.db`) dan mengimpor 50 obat dari `data/Perhitungan_AHP_SAW_Revisiii.xlsx`
-sebagai Data Dasar pada periode pertama.
+(`instance/apotek.db`). Data obat tidak disertakan di repository ini, jadi isi
+datanya lewat menu Data Obat dengan mengunggah file Excel sesuai template.
 
 ### Akun awal
 
-| Username   | Password    | Role  | Hak akses                                   |
-|------------|-------------|-------|---------------------------------------------|
-| `admin123` | `apotek123` | Admin | Semua fitur, termasuk kelola Users          |
-| `owner123` | `owner123`  | Owner | Hanya-baca (lihat hasil, cetak, unduh Excel) |
-
-**Ganti kedua password ini** lewat menu Users sebelum aplikasi dipakai sungguhan.
+Akun awal dibuat otomatis saat aplikasi pertama kali dijalankan, terdiri dari
+satu akun Admin (semua fitur) dan satu akun Owner (hanya-baca). Kredensial awal
+tidak dicantumkan di repository ini demi keamanan dan dapat diminta kepada
+pengembang. Segera ganti password kedua akun lewat menu Users setelah login pertama.
 
 ## 3. Alur penggunaan
 
