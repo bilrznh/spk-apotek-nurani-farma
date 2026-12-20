@@ -1,0 +1,352 @@
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/up/apotek_nurani_farma/static/css/style.css apotek_nurani_farma/static/css/style.css
+--- /home/claude/up/apotek_nurani_farma/static/css/style.css	2026-12-03 05:03:54.000000000 +0000
++++ apotek_nurani_farma/static/css/style.css	2026-12-07 05:51:16.820901070 +0000
+@@ -763,3 +763,89 @@
+ @media print {
+   dialog.drawer, #whatif .wi-aksi, .wi-preset { display: none !important; }
+ }
++
++/* ==========================================================================
++   Tahap 8 - Perapian tampilan (jarak, perataan, keterbacaan)
++   Menimpa aturan Tahap 7 di atas; palet dan identitas visual tidak berubah.
++   ========================================================================== */
++
++/* ---------- Header halaman & filter periode ---------- */
++.page-head .page-aksi { align-items: center; }
++.page-aksi .pilih-periode { gap: 6px; padding-right: 4px; }
++.pilih-periode label, .pilih-periode label span { white-space: nowrap; }
++.page-aksi .pilih-periode select { min-width: 140px; padding-top: 8px; padding-bottom: 8px; font-size: .9rem; }
++
++/* ---------- Kartu ringkasan (KPI) ---------- */
++.grid-4 > .stat { display: flex; flex-direction: column; justify-content: flex-start; }
++.stat-atas .stat-label { flex: 1; min-width: 0; }
++.stat-rinci { margin-top: 2px; }
++.stat-nilai { overflow-wrap: anywhere; }
++
++/* ---------- Panel drill: header ringkas ---------- */
++.drawer-kepala { padding-bottom: 14px; }
++.drawer-judul { margin: 8px 0 2px; line-height: 1.25; }
++.drawer-judul:focus { outline: none; }
++.drawer-sub { font-size: .9rem; color: var(--ink-2); }
++.drawer-sub:empty { display: none; }
++.drawer-periode { color: var(--ink-3); margin-top: 2px; }
++.drawer-periode:empty { display: none; }
++.drawer-aksi { margin-top: 12px; }
++.drawer-isi { padding-top: 20px; }
++.drill-metrik > div { display: flex; flex-direction: column; gap: 2px; }
++.drill-metrik small { font-size: .76rem; color: var(--ink-3); }
++.drill-seksi > h3 { font-size: .92rem; color: var(--ink); }
++.drill-tabel td.nama-sel { min-width: 150px; }
++.drill-tabel td .sub { display: block; font-size: .76rem; color: var(--ink-3); }
++
++/* ---------- What-If: ubin bobot ---------- */
++.wi-bobot { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
++.wi-baris {
++  align-content: start; gap: 10px; padding: 12px 14px;
++  background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius);
++}
++.wi-kepala { display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 1.3; }
++.wi-kepala strong { flex: none; }
++.wi-nama { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
++.wi-kepala .badge { flex: none; }
++.wi-kaki { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 1.3em; font-size: .78rem; color: var(--ink-3); }
++.wi-delta { font-weight: 600; white-space: nowrap; }
++.wi-delta:empty { display: none; }
++.wi-total { margin-top: 14px; }
++.wi-judul { margin: 24px 0 8px; font-size: .95rem; }
++.wi-judul:first-of-type { margin-top: 4px; }
++.wi-preset { margin-bottom: 12px; }
++.wi-preset-ket { flex-basis: 100%; }
++
++/* ---------- What-If: ubah nilai & hasil ---------- */
++.wi-form-ubah { grid-template-columns: minmax(180px, 1.5fr) minmax(170px, 1.3fr) minmax(130px, 1fr) minmax(130px, 1fr) auto; margin-top: 6px; }
++.wi-form-ubah .medan { margin-bottom: 0; }
++.wi-pesan { min-height: 0; margin: 8px 0 0; }
++.wi-pesan:empty, .wi-chip-daftar:empty { display: none; }
++.wi-chip-daftar { margin-top: 10px; }
++.wi-ringkas { flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px 22px; }
++.wi-ringkas-baris { display: flex; flex-wrap: wrap; gap: 8px; }
++.wi-hasil .toolbar { background: var(--surface); }
++#wi-tabel thead th { white-space: nowrap; }
++#wi-tabel td.nama-sel { min-width: 170px; }
++.wi-aksi { flex-wrap: nowrap; }
++.wi-aksi .btn { white-space: nowrap; }
++.wi-aksi-ket { flex: 1; min-width: 0; }
++
++@media (max-width: 1100px) {
++  .wi-form-ubah { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
++  .wi-tambah { align-self: end; }
++}
++@media (max-width: 900px) {
++  .wi-aksi { flex-wrap: wrap; }
++  .wi-aksi-ket { flex-basis: 100%; }
++}
++@media (max-width: 720px) {
++  .wi-form-ubah { grid-template-columns: minmax(0, 1fr); }
++  .wi-ringkas { padding: 14px 16px; }
++  .wi-aksi .btn { flex: 1 1 calc(50% - 8px); }
++  .page-aksi .pilih-periode { flex: 1 1 100%; }
++  .page-aksi .pilih-periode select { flex: 1; }
++}
++.wi-tambah { align-self: start; margin-top: 27px; }
++@media (max-width: 720px) { .wi-tambah { margin-top: 0; } }
++.wi-ringkas .pill { white-space: normal; max-width: 100%; }
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/up/apotek_nurani_farma/static/js/dashboard_drill.js apotek_nurani_farma/static/js/dashboard_drill.js
+--- /home/claude/up/apotek_nurani_farma/static/js/dashboard_drill.js	2026-12-03 05:03:44.000000000 +0000
++++ apotek_nurani_farma/static/js/dashboard_drill.js	2026-12-07 05:50:26.312876977 +0000
+@@ -27,6 +27,7 @@
+   var elKat = document.getElementById("drill-kat");
+   var elHitung = document.getElementById("drill-hitung");
+   var elPeriode = document.getElementById("drill-periode");
++  var elAksi = document.getElementById("drill-aksi");
+   var btnKembali = document.getElementById("drill-kembali");
+   var btnReset = document.getElementById("drill-reset");
+ 
+@@ -71,11 +72,12 @@
+   }
+   function bungkusTabel(tabel) { return E("div", { "class": "drill-tabel" }, [tabel]); }
+   function seksi(judul, isi) { return E("section", { "class": "drill-seksi" }, [judul ? E("h3", { teks: judul }) : null].concat(isi)); }
+-  function blokMetrik(pasang) {
++  function blokMetrik(pasang) {   // [label, nilai, catatan?]
+     return E("div", { "class": "drill-metrik" }, pasang.map(function (p) {
+-      return E("div", {}, [E("span", { teks: p[0] }), E("b", { teks: p[1] })]);
++      return E("div", {}, [E("span", { teks: p[0] }), E("b", { teks: p[1] }), p[2] ? E("small", { teks: p[2] }) : null]);
+     }));
+   }
++  function namaSingkat(n) { return String(n || "").split(" (")[0]; }
+   function barisKosong(teks, tombol) {
+     return E("div", { "class": "drill-kosong" }, [E("p", { "class": "mb-0", teks: teks }), tombol || null]);
+   }
+@@ -141,10 +143,10 @@
+     var l = atas();
+     if (!l) return;
+     gambarJejak();
+-    btnKembali.textContent = tumpukan.length > 1 ? "← Kembali" : "Tutup";
++    elAksi.classList.toggle("hidden", tumpukan.length < 2);   // di level pertama cukup tombol ×
+     elJudul.textContent = l.data ? (l.data.judul || l.data.nama || l.label) : l.label;
+     elSub.textContent = "";
+-    elPeriode.textContent = l.data && l.data.periode ? "Periode: " + l.data.periode.nama : "";
++    elPeriode.textContent = l.data && l.data.periode ? "Periode " + l.data.periode.nama : "";
+     elIsi.setAttribute("aria-busy", l.memuat ? "true" : "false");
+     SPK.kosongkan(elIsi);
+     elSaring.classList.add("hidden");
+@@ -243,7 +245,7 @@
+     var f = document.createDocumentFragment();
+     elSub.textContent = d.rekomendasi || "";
+     f.appendChild(seksi(null, [blokMetrik([
+-      ["Jumlah obat", ang(d.jumlah) + " dari " + ang(d.total) + " (" + ang(d.persen_dari_total, 1) + "%)"],
++      ["Jumlah obat", ang(d.jumlah) + " obat", ang(d.persen_dari_total, 1) + "% dari " + ang(d.total) + " obat"],
+       ["Rentang peringkat", d.jumlah ? "#" + d.peringkat_awal + " – #" + d.peringkat_akhir : "–"],
+       ["Skor V rata-rata", ang(d.skor_rata2, 4)],
+       ["Skor V maks / min", ang(d.skor_maks, 4) + " / " + ang(d.skor_min, 4)]
+@@ -258,7 +260,7 @@
+       grafik
+     ]));
+     SPK.grafik.batangH(grafik, {
+-      label: d.komponen.map(function (k) { return k.kode + " · " + k.nama + " (" + ang(k.bobot_persen, 1) + "%)"; }),
++      label: d.komponen.map(function (k) { return k.kode + " · " + namaSingkat(k.nama) + " · " + ang(k.bobot_persen, 1) + "%"; }),
+       nilai: d.komponen.map(function (k) { return k.rata_kontribusi; }),
+       kunci: d.komponen.map(function (k) { return k.kode; })
+     }, { desimal: 4, lebar: 700, kiri: 250, potong: 36, tinggiBaris: 32, klik: "kriteria", judul: "Kontribusi rata-rata per kriteria" });
+@@ -287,14 +289,13 @@
+   function viewKriteria(d) {
+     var f = document.createDocumentFragment();
+     var st = d.statistik;
+-    elSub.textContent = d.sumber || "";
++    elSub.textContent = d.atribut_label ? "Atribut: " + d.atribut_label : "";
+     f.appendChild(E("div", { "class": "drill-lencana" }, [
+-      lencanaTipe(d.tipe), E("span", { "class": "badge", teks: d.atribut_label }),
+-      E("span", { "class": "pill tanpa-titik", teks: "Bobot AHP " + ang(d.bobot_persen, 2) + "%" })
++      lencanaTipe(d.tipe), E("span", { "class": "pill tanpa-titik", teks: "Bobot AHP " + ang(d.bobot_persen, 2) + "%" })
+     ]));
+     f.appendChild(seksi(null, [blokMetrik([
+       ["Nilai maksimum", nilai(st.maks)], ["Nilai minimum", nilai(st.min)], ["Rata-rata nilai", nilai(st.rata2)],
+-      ["Total kontribusi", ang(st.total_kontribusi, 4) + " (" + ang(st.porsi_skor_total * 100, 1) + "% dari seluruh skor)"]
++      ["Total kontribusi", ang(st.total_kontribusi, 4), ang(st.porsi_skor_total * 100, 1) + "% dari seluruh skor"]
+     ])]));
+     var acuan = d.tipe === "Benefit"
+       ? "x maks = " + nilai(d.acuan.maks)
+@@ -303,6 +304,7 @@
+       E("code", { teks: d.aturan }), "  ·  " + acuan + "  ·  kontribusi = bobot × r"
+     ])]));
+     if (d.alasan) f.appendChild(seksi("Alasan penilaian AHP", [E("p", { "class": "interpretasi mb-0", teks: d.alasan })]));
++    if (d.sumber) f.appendChild(seksi("Sumber kriteria", [E("p", { "class": "kecil mb-0", teks: d.sumber })]));
+ 
+     var tr = E("tr", {}, [kepala("#", "tengah", "angka"), kepala("Nama obat", null, "teks"), kepala("Nilai x", "angka", "angka"),
+                           kepala("r", "angka", "angka"), kepala("Kontribusi", "angka", "angka"),
+@@ -490,7 +492,10 @@
+     if (tumpukan.length > 1) { tumpukan.pop(); render(true); } else { dlg.close(); }
+   });
+   btnReset.addEventListener("click", function () { dlg.close(); });
+-  dlg.addEventListener("close", function () { tumpukan = []; elCari.value = ""; elKat.value = ""; });
++  dlg.addEventListener("close", function () {
++    if (dlg.open) return;                         // sudah dibuka lagi sebelum event close diproses
++    tumpukan = []; elCari.value = ""; elKat.value = "";
++  });
+ 
+   elCari.addEventListener("input", function () { var l = atas(); if (l) { l.filter.q = elCari.value; terapkanFilter(); } });
+   elKat.addEventListener("change", function () { var l = atas(); if (l) { l.filter.kat = elKat.value; terapkanFilter(); } });
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/up/apotek_nurani_farma/static/js/dashboard_whatif.js apotek_nurani_farma/static/js/dashboard_whatif.js
+--- /home/claude/up/apotek_nurani_farma/static/js/dashboard_whatif.js	2026-12-03 05:02:58.000000000 +0000
++++ apotek_nurani_farma/static/js/dashboard_whatif.js	2026-12-07 05:50:11.418379363 +0000
+@@ -97,11 +97,11 @@
+     kodes.forEach(function (k) {
+       var el = panel.querySelector('[data-wi-pakai="' + k + '"]');
+       if (!el) return;
+-      var d = ef[k] - aktual[k];
+-      var bagian = [];
++      var d = ef[k] - aktual[k], bagian = [];
+       if (st.norm && !valid) bagian.push("dipakai " + ang(ef[k], 2) + "%");
+-      if (Math.abs(d) >= 0.005) bagian.push((d > 0 ? "▲ +" : "▼ ") + ang(d, 2) + " dari aktual");
+-      el.textContent = bagian.length ? "→ " + bagian.join(" · ") : "";
++      if (Math.abs(d) >= 0.005) bagian.push((d > 0 ? "+" : "−") + ang(Math.abs(d), 2) + " poin");
++      el.className = "wi-delta" + (Math.abs(d) >= 0.005 ? (d > 0 ? " delta-naik" : " delta-turun") : "");
++      el.textContent = bagian.join(" · ");
+     });
+     // tandai preset yang cocok dengan bobot efektif saat ini
+     var cocok = null;
+@@ -274,22 +274,27 @@
+   function gambarRingkas() {
+     var d = st.hasil, r = d.ringkasan;
+     SPK.kosongkan(elRingkas);
++    var baris = E("div", { "class": "wi-ringkas-baris" });
+     if (d.identik) {
+       elStatus.className = "pill pill-ok tanpa-titik";
+       elStatus.textContent = "Sama dengan kondisi aktual";
+-      elRingkas.appendChild(pill("Skenario sama dengan kondisi aktual: tidak ada perubahan peringkat.", "pill-ok"));
++      baris.appendChild(pill("Skenario sama dengan kondisi aktual: tidak ada perubahan peringkat.", "pill-ok"));
++      elRingkas.appendChild(baris);
+       return;
+     }
+     elStatus.className = "pill tanpa-titik " + (d.berubah ? "pill-warn" : "pill-ok");
+     elStatus.textContent = d.berubah + " dari " + r.jumlah + " obat berubah peringkat";
+-    elRingkas.appendChild(pill("↑ " + r.naik + " naik", r.naik ? "pill-ok" : "pill-abu"));
+-    elRingkas.appendChild(pill("↓ " + r.turun + " turun", r.turun ? "pill-bad" : "pill-abu"));
+-    elRingkas.appendChild(pill("= " + r.tetap + " tetap"));
+-    elRingkas.appendChild(pill("Kategori berubah: " + r.kategori_berubah, r.kategori_berubah ? "pill-warn" : "pill-abu"));
+-    if (r.puncak_berubah) elRingkas.appendChild(pill("Peringkat 1: " + r.puncak_dasar + " → " + r.puncak_baru, "pill-warn"));
+-    else elRingkas.appendChild(pill("Peringkat 1 tetap: " + r.puncak_baru));
+-    if (r.naik_terbesar) elRingkas.appendChild(E("span", { "class": "kecil", teks: "Naik terbesar: " + r.naik_terbesar + " (↑ " + r.naik_terbesar_selisih + ")" }));
+-    if (r.turun_terbesar) elRingkas.appendChild(E("span", { "class": "kecil", teks: "Turun terbesar: " + r.turun_terbesar + " (↓ " + r.turun_terbesar_selisih + ")" }));
++    baris.appendChild(pill("↑ " + r.naik + " naik", r.naik ? "pill-ok" : "pill-abu"));
++    baris.appendChild(pill("↓ " + r.turun + " turun", r.turun ? "pill-bad" : "pill-abu"));
++    baris.appendChild(pill("= " + r.tetap + " tetap"));
++    baris.appendChild(pill("Kategori berubah: " + r.kategori_berubah, r.kategori_berubah ? "pill-warn" : "pill-abu"));
++    baris.appendChild(r.puncak_berubah ? pill("Peringkat 1: " + r.puncak_dasar + " → " + r.puncak_baru, "pill-warn")
++                                       : pill("Peringkat 1 tetap: " + r.puncak_baru));
++    elRingkas.appendChild(baris);
++    var ket = [];
++    if (r.naik_terbesar) ket.push("Naik terbesar: " + r.naik_terbesar + " (↑ " + r.naik_terbesar_selisih + ")");
++    if (r.turun_terbesar) ket.push("Turun terbesar: " + r.turun_terbesar + " (↓ " + r.turun_terbesar_selisih + ")");
++    if (ket.length) elRingkas.appendChild(E("p", { "class": "kecil mb-0", teks: ket.join("   ·   ") }));
+   }
+ 
+   function td(isi, kelas) {
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/up/apotek_nurani_farma/templates/dashboard.html apotek_nurani_farma/templates/dashboard.html
+--- /home/claude/up/apotek_nurani_farma/templates/dashboard.html	2026-12-03 05:03:35.000000000 +0000
++++ apotek_nurani_farma/templates/dashboard.html	2026-12-07 05:51:11.732863617 +0000
+@@ -4,7 +4,7 @@
+ 
+ {% block aksi %}
+   <form method="get" action="{{ url_for('dashboard') }}" class="pilih-periode diam" aria-label="Lihat periode lain">
+-    <label for="lihat-periode">{{ ikon("calendar", 16) }}<span>Lihat periode</span></label>
++    <label for="lihat-periode" title="Lihat periode lain tanpa mengubah periode aktif">{{ ikon("calendar", 16) }}<span>Lihat</span></label>
+     <select id="lihat-periode" name="periode" data-kirim-otomatis>
+       {% for pr in daftar_periode %}
+         <option value="{{ pr.id }}"{{ ' selected' if pr.id == periode_lihat.id }}>{{ pr.nama }}{{ ' (aktif)' if pr.id == periode_aktif.id }}</option>
+@@ -37,8 +37,10 @@
+     <div>
+       <div class="stat-nilai">{{ stat.jumlah_obat|angka }}</div>
+       <div class="stat-rinci">
+-        {% for k, lbl in SUMBER_LABEL.items() %}
++        {% for k, lbl in SUMBER_LABEL.items() if stat.per_sumber[k] %}
+           <span>{{ lbl|replace('Data ', '')|replace(' (Acuan)', '') }} {{ stat.per_sumber[k]|angka }}</span>
++        {% else %}
++          <span>Belum ada data obat</span>
+         {% endfor %}
+       </div>
+     </div>
+@@ -70,7 +72,7 @@
+   {# ---------- Grafik ---------- #}
+   {% set lb = [] %}{% set bw = [] %}
+   {% for k in hasil.kriteria %}
+-    {% set _ = lb.append(k.kode ~ ' ' ~ k.nama) %}
++    {% set _ = lb.append(k.kode ~ ' ' ~ k.nama.split(' (')[0]) %}
+     {% set _ = bw.append(hasil.ahp.bobot[loop.index0] * 100) %}
+   {% endfor %}
+   <div class="grid grid-2">
+@@ -164,8 +166,11 @@
+       <div class="wi-bobot">
+         {% for k in analisis.kriteria %}
+           <div class="wi-baris" data-wi-baris="{{ k.kode }}">
+-            <label for="wi-n-{{ k.kode }}"><strong>{{ k.kode }}</strong> · {{ k.nama }}
+-              <span class="badge {{ 'badge-ok' if k.tipe == 'Benefit' else 'badge-warn' }}">{{ k.tipe }}</span></label>
++            <label class="wi-kepala" for="wi-n-{{ k.kode }}" title="{{ k.nama }}">
++              <strong>{{ k.kode }}</strong>
++              <span class="wi-nama">{{ k.nama.split(' (')[0] }}</span>
++              <span class="badge {{ 'badge-ok' if k.tipe == 'Benefit' else 'badge-warn' }}">{{ k.tipe }}</span>
++            </label>
+             <div class="wi-kontrol">
+               <input type="range" min="0" max="100" step="0.5" value="{{ k.bobot_persen|round(1) }}"
+                      id="wi-r-{{ k.kode }}" data-wi-r="{{ k.kode }}" aria-label="Bobot {{ k.kode }}, slider">
+@@ -175,8 +180,10 @@
+                 <span class="sim-persen">%</span>
+               </div>
+             </div>
+-            <small id="wi-i-{{ k.kode }}" class="wi-info">Aktual {{ k.bobot_persen|dec(2) }}%
+-              <span class="sim-norm" data-wi-pakai="{{ k.kode }}"></span></small>
++            <div class="wi-kaki" id="wi-i-{{ k.kode }}">
++              <span>Aktual {{ k.bobot_persen|dec(2) }}%</span>
++              <span class="wi-delta" data-wi-pakai="{{ k.kode }}"></span>
++            </div>
+           </div>
+         {% endfor %}
+       </div>
+@@ -199,12 +206,12 @@
+         <div class="medan">
+           <label for="wi-kriteria">Kriteria</label>
+           <select id="wi-kriteria">
+-            {% for k in analisis.kriteria %}<option value="{{ k.kode }}">{{ k.kode }} · {{ k.nama }}</option>{% endfor %}
++            {% for k in analisis.kriteria %}<option value="{{ k.kode }}" title="{{ k.nama }}">{{ k.kode }} · {{ k.nama.split(' (')[0] }}</option>{% endfor %}
+           </select>
+         </div>
+         <div class="medan">
+           <label for="wi-mode">Jenis perubahan</label>
+-          <select id="wi-mode"><option value="persen">Ubah dalam persen (%)</option><option value="nilai">Nilai baru</option></select>
++          <select id="wi-mode"><option value="persen">Ubah dalam %</option><option value="nilai">Nilai baru</option></select>
+         </div>
+         <div class="medan">
+           <label for="wi-nilai" id="wi-nilai-label">Perubahan (%)</label>
+@@ -252,10 +259,10 @@
+     </div>
+ 
+     <div class="wi-aksi">
+-      <span class="kecil wi-aksi-ket">Skenario tidak disimpan. Bobot dapat dibawa ke halaman lain hanya untuk dilihat.</span>
++      <span class="kecil wi-aksi-ket">Skenario tidak disimpan. Ke halaman lain, hanya bobot yang ikut dibawa.</span>
+       <button type="button" class="btn btn-sekunder" id="wi-reset">{{ ikon("refresh", 18) }}Reset skenario</button>
+-      <a class="btn btn-sekunder" id="wi-ke-peringkat" href="{{ url_for('perangkingan') }}#simulasi">{{ ikon("trophy", 18) }}Buka di Perangkingan</a>
+-      <a class="btn btn-sekunder" id="wi-ke-report" href="{{ url_for('report') }}">{{ ikon("file", 18) }}Buka di Report</a>
++      <a class="btn btn-sekunder" id="wi-ke-peringkat" href="{{ url_for('perangkingan') }}#simulasi">{{ ikon("trophy", 18) }}Ke Perangkingan</a>
++      <a class="btn btn-sekunder" id="wi-ke-report" href="{{ url_for('report') }}">{{ ikon("file", 18) }}Ke Report</a>
+     </div>
+   </section>
+ {% else %}
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/up/apotek_nurani_farma/templates/partials/drawer_drill.html apotek_nurani_farma/templates/partials/drawer_drill.html
+--- /home/claude/up/apotek_nurani_farma/templates/partials/drawer_drill.html	2026-12-02 09:56:12.000000000 +0000
++++ apotek_nurani_farma/templates/partials/drawer_drill.html	2026-12-07 05:49:56.252803179 +0000
+@@ -14,11 +14,11 @@
+       <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup panel">{{ ikon("x", 20) }}</button>
+     </div>
+     <h2 id="drill-judul" class="drawer-judul">Telusuri data</h2>
+-    <p class="kecil drawer-sub mb-0" id="drill-sub"></p>
+-    <div class="drawer-aksi">
+-      <button type="button" class="btn btn-s btn-sekunder" id="drill-kembali">Kembali</button>
++    <p class="drawer-sub mb-0" id="drill-sub"></p>
++    <p class="kecil drawer-periode mb-0" id="drill-periode"></p>
++    <div class="drawer-aksi hidden" id="drill-aksi">
++      <button type="button" class="btn btn-s btn-sekunder" id="drill-kembali">← Kembali</button>
+       <button type="button" class="btn btn-s btn-bersih" id="drill-reset" title="Tutup panel dan kembali ke ringkasan dashboard">Atur ulang</button>
+-      <span class="kecil drawer-periode" id="drill-periode"></span>
+     </div>
+   </div>
+   <div class="drawer-saring hidden" id="drill-saring">

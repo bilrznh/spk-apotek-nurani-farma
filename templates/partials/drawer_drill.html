@@ -1,0 +1,35 @@
+{% from "partials/ikon.html" import ikon %}
+{# Panel samping Drill Down dashboard (dialog modal bawaan browser: fokus terkunci, Esc menutup).
+   Diisi oleh static/js/dashboard_drill.js. Atribut data-* menyediakan alamat endpoint & periode.
+   Pemakaian: {% include "partials/drawer_drill.html" %}  (butuh variabel periode_lihat) #}
+<dialog id="dlg-drill" class="drawer" aria-labelledby="drill-judul"
+        data-periode="{{ periode_lihat.id }}"
+        data-url="{{ url_for('api_dashboard_drill') }}"
+        data-url-data-obat="{{ url_for('data_obat') }}">
+  <div class="drawer-kepala">
+    <div class="drawer-baris">
+      <nav aria-label="Jejak drill down" class="drawer-jejak">
+        <ol class="crumbs" id="drill-jejak"></ol>
+      </nav>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup panel">{{ ikon("x", 20) }}</button>
+    </div>
+    <h2 id="drill-judul" class="drawer-judul">Telusuri data</h2>
+    <p class="drawer-sub mb-0" id="drill-sub"></p>
+    <p class="kecil drawer-periode mb-0" id="drill-periode"></p>
+    <div class="drawer-aksi hidden" id="drill-aksi">
+      <button type="button" class="btn btn-s btn-sekunder" id="drill-kembali">← Kembali</button>
+      <button type="button" class="btn btn-s btn-bersih" id="drill-reset" title="Tutup panel dan kembali ke ringkasan dashboard">Atur ulang</button>
+    </div>
+  </div>
+  <div class="drawer-saring hidden" id="drill-saring">
+    <div class="input-ikon">{{ ikon("search", 18) }}<input type="search" id="drill-cari" placeholder="Cari nama obat…" aria-label="Cari nama obat"></div>
+    <select id="drill-kat" aria-label="Saring kategori prioritas">
+      <option value="">Semua kategori</option>
+      <option value="Prioritas Tinggi">Prioritas Tinggi</option>
+      <option value="Prioritas Sedang">Prioritas Sedang</option>
+      <option value="Prioritas Rendah">Prioritas Rendah</option>
+    </select>
+    <span class="kecil" id="drill-hitung" aria-live="polite"></span>
+  </div>
+  <div class="drawer-isi" id="drill-isi" aria-live="polite" aria-busy="false"></div>
+</dialog>

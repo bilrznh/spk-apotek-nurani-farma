@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import kosong_hasil %}
+
+{% block aksi %}
+  <a class="btn btn-sekunder" href="{{ url_for('kriteria') }}">{{ ikon("sliders", 18) }}{{ 'Ubah penilaian' if user.is_admin else 'Lihat kriteria' }}</a>
+  <a class="btn" href="{{ url_for('perhitungan_saw') }}">{{ ikon("bar", 18) }}Lanjut ke SAW</a>
+{% endblock %}
+
+{% block content %}
+{% if not ahp %}
+  {{ kosong_hasil("Pasangan perbandingan kriteria belum lengkap, sehingga bobot AHP belum dapat dihitung.", periode_aktif) }}
+{% else %}
+{% set kodes = ahp.kodes %}
+{% set n = ahp.n %}
+
+{# ---------- Ringkasan ---------- #}
+<div class="grid grid-4">
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("layers", 22) }}</span><span class="stat-label">Jumlah kriteria</span></div>
+    <div class="stat-nilai">{{ n }}</div>
+    <div class="stat-ket">{{ ahp.pasangan|length }} pasangan dibandingkan</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("calculator", 22) }}</span><span class="stat-label">λ maks</span></div>
+    <div class="stat-nilai">{{ ahp.lambda_max|dec(4) }}</div>
+    <div class="stat-ket">Rata-rata rasio AW / bobot</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("info", 22) }}</span><span class="stat-label">CI · RI</span></div>
+    <div class="stat-nilai">{{ ahp.ci|dec(4) }} · {{ ahp.ri|dec(2) }}</div>
+    <div class="stat-ket">Consistency Index · Random Index (n = {{ n }})</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon {{ 'ok' if ahp.konsisten else 'bad' }}">{{ ikon("check" if ahp.konsisten else "alert", 22) }}</span><span class="stat-label">Consistency Ratio</span></div>
+    <div class="stat-nilai">{{ ahp.cr|dec(4) }}</div>
+    <div class="stat-ket"><span class="pill {{ 'pill-ok' if ahp.konsisten else 'pill-bad' }}">{{ 'KONSISTEN' if ahp.konsisten else 'TIDAK KONSISTEN' }}</span> batas {{ ahp.cr_limit|dec(2) }}</div>
+  </div>
+</div>
+
+<div class="catatan {{ '' if ahp.konsisten else 'bad' }} mt-2" role="status">
+  <strong>Kesimpulan:</strong> {{ ahp.kesimpulan }}.
+  {% if ahp.konsisten %}Bobot di bawah dipakai sebagai bobot kriteria pada metode SAW.{% else %}Revisi nilai perbandingan pada halaman Kriteria sebelum hasil peringkat dijadikan dasar keputusan.{% endif %}
+</div>
+
+{# ---------- Bobot akhir ---------- #}
+<div class="grid grid-2 mt-3">
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>Bobot kriteria</h2><p>Hasil akhir AHP: rata-rata baris matriks ternormalisasi.</p></div></div>
+    <div class="tabel-bungkus">
+      <table class="tabel-padat">
+        <thead><tr><th>Kode</th><th>Kriteria</th><th>Tipe</th><th class="angka">Bobot</th><th class="angka">Persen</th></tr></thead>
+        <tbody>
+          {% for k in kriteria %}
+            <tr>
+              <td><strong>{{ k.kode }}</strong></td>
+              <td>{{ k.nama }}</td>
+              <td><span class="badge {{ 'badge-ok' if k.tipe == 'Benefit' else 'badge-warn' }}">{{ k.tipe }}</span></td>
+              <td class="angka">{{ ahp.bobot[loop.index0]|dec(4) }}</td>
+              <td class="angka"><strong>{{ ahp.bobot_persen[loop.index0]|dec(2) }}%</strong></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot><tr><td colspan="3">Total</td><td class="angka">{{ ahp.total_bobot|dec(4) }}</td><td class="angka">{{ (ahp.total_bobot * 100)|dec(2) }}%</td></tr></tfoot>
+      </table>
+    </div>
+  </section>
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>Grafik bobot</h2><p>Persentase pengaruh tiap kriteria.</p></div></div>
+    <div class="kartu-isi">
+      {% set lb = [] %}{% set bw = [] %}
+      {% for k in kriteria %}{% set _ = lb.append(k.kode ~ ' ' ~ k.nama) %}{% set _ = bw.append(ahp.bobot_persen[loop.index0]) %}{% endfor %}
+      <div class="grafik" data-grafik="batang"
+           data-json='{{ {"label": lb, "nilai": bw}|tojson }}'
+           data-opsi='{{ {"desimal": 2, "lebar": 470, "tinggiBaris": 38, "kiri": 190, "potong": 28, "judul": "Bobot kriteria dalam persen"}|tojson }}'></div>
+    </div>
+  </section>
+</div>
+
+{# ---------- Langkah 1: perbandingan ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2><span class="langkah-no">1</span>Penilaian perbandingan berpasangan</h2><p>Nilai Saaty tiap pasangan beserta alasan penilaian.</p></div></div>
+  <div class="tabel-bungkus">
+    <table class="tabel-padat">
+      <thead><tr><th>Pasangan</th><th class="tengah">Nilai</th><th class="tengah">Kebalikan</th><th>Tingkat</th><th>Interpretasi &amp; alasan</th></tr></thead>
+      <tbody>
+        {% for ps in ahp.pasangan %}
+          <tr>
+            <td class="nowrap"><strong>{{ ps.a }} vs {{ ps.b }}</strong></td>
+            <td class="tengah"><strong>{{ ps.pecahan }}</strong></td>
+            <td class="tengah">{{ ps.kebalikan }}</td>
+            <td>{{ ps.tingkat }}</td>
+            <td style="min-width:260px">{{ ps.interpretasi }}{% set al = alasan.get((ps.a, ps.b)) %}{% if al %}<span class="sub">{{ al }}</span>{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{# ---------- Langkah 2: matriks ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2><span class="langkah-no">2</span>Matriks perbandingan berpasangan</h2><p>Sisi bawah diagonal adalah kebalikan (1/nilai) dari sisi atas.</p></div></div>
+  <div class="tabel-bungkus">
+    <table class="tabel-padat tabel-matriks">
+      <thead><tr><th></th>{% for k in kodes %}<th class="angka">{{ k }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for i in range(n) %}
+          <tr><th scope="row">{{ kodes[i] }}</th>{% for j in range(n) %}<td class="angka{{ ' diagonal' if i == j }}">{{ ahp.matriks[i][j]|dec(4) }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+      <tfoot><tr><td>Jumlah kolom</td>{% for v in ahp.jumlah_kolom %}<td class="angka">{{ v|dec(4) }}</td>{% endfor %}</tr></tfoot>
+    </table>
+  </div>
+</section>
+
+{# ---------- Langkah 3: normalisasi & bobot ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2><span class="langkah-no">3</span>Normalisasi &amp; bobot prioritas</h2><p>Tiap sel dibagi jumlah kolomnya; bobot = jumlah baris ÷ {{ n }}.</p></div></div>
+  <div class="tabel-bungkus">
+    <table class="tabel-padat tabel-matriks">
+      <thead><tr><th></th>{% for k in kodes %}<th class="angka">{{ k }}</th>{% endfor %}<th class="angka">Jumlah baris</th><th class="angka">Bobot</th></tr></thead>
+      <tbody>
+        {% for i in range(n) %}
+          <tr><th scope="row">{{ kodes[i] }}</th>{% for j in range(n) %}<td class="angka">{{ ahp.normal[i][j]|dec(4) }}</td>{% endfor %}
+            <td class="angka">{{ ahp.jumlah_baris[i]|dec(4) }}</td><td class="angka"><strong>{{ ahp.bobot[i]|dec(4) }}</strong></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{# ---------- Langkah 4-5: konsistensi ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2><span class="langkah-no">4</span>Uji konsistensi</h2><p>AW = matriks asli × bobot; rasio = AW ÷ bobot; λ maks = rata-rata rasio.</p></div>
+    <span class="pill {{ 'pill-ok' if ahp.konsisten else 'pill-bad' }}">{{ 'KONSISTEN' if ahp.konsisten else 'TIDAK KONSISTEN' }} · CR {{ ahp.cr|dec(4) }}</span></div>
+  <div class="grid grid-2-1" style="gap:0">
+    <div class="tabel-bungkus">
+      <table class="tabel-padat">
+        <thead><tr><th>Kriteria</th><th class="angka">Bobot</th><th class="angka">AW</th><th class="angka">AW ÷ bobot</th></tr></thead>
+        <tbody>
+          {% for i in range(n) %}
+            <tr><td><strong>{{ kodes[i] }}</strong></td><td class="angka">{{ ahp.bobot[i]|dec(4) }}</td><td class="angka">{{ ahp.aw[i]|dec(4) }}</td><td class="angka">{{ ahp.rasio[i]|dec(4) }}</td></tr>
+          {% endfor %}
+        </tbody>
+        <tfoot><tr><td colspan="3">λ maks (rata-rata)</td><td class="angka">{{ ahp.lambda_max|dec(4) }}</td></tr></tfoot>
+      </table>
+    </div>
+    <div class="kartu-isi rumus">
+      <p><b>CI</b> = (λ maks − n) ÷ (n − 1)<br>= ({{ ahp.lambda_max|dec(4) }} − {{ n }}) ÷ {{ n - 1 }} = <strong>{{ ahp.ci|dec(4) }}</strong></p>
+      <p><b>RI</b> (n = {{ n }}) = <strong>{{ ahp.ri|dec(2) }}</strong></p>
+      <p class="mb-0"><b>CR</b> = CI ÷ RI<br>= {{ ahp.ci|dec(4) }} ÷ {{ ahp.ri|dec(2) }} = <strong>{{ ahp.cr|dec(4) }}</strong><br>
+        <span class="kecil">Konsisten bila CR ≤ {{ ahp.cr_limit|dec(1) }}.</span></p>
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

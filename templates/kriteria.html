@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+
+{% set bisa = user.is_admin %}
+
+{% block aksi %}
+  {% if bisa %}
+    <form method="post" action="{{ url_for('kriteria_reset') }}"
+          data-konfirmasi="Semua kriteria dan penilaian AHP periode ini dikembalikan ke nilai bawaan (sesuai file acuan). Perubahan yang belum disimpan ikut hilang."
+          data-konfirmasi-judul="Kembalikan ke bawaan" data-konfirmasi-tombol="Kembalikan" data-konfirmasi-bahaya="1">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-sekunder">{{ ikon("refresh", 18) }}Kembalikan ke bawaan</button>
+    </form>
+    <button type="submit" form="form-kriteria" class="btn">{{ ikon("check", 18) }}Simpan &amp; hitung ulang</button>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+{% if not bisa %}
+  <div class="catatan mb-2">{{ ikon("lock", 16) }} Akun Owner bersifat hanya-baca: kriteria dan penilaian AHP dapat dilihat, tetapi tidak dapat diubah.</div>
+{% endif %}
+{% for e in validasi.errors %}<div class="catatan bad mb-2" role="alert">{{ e }}</div>{% endfor %}
+{% for w in validasi.warnings %}<div class="catatan warn mb-2">{{ w }}</div>{% endfor %}
+
+{% set kodes = kriteria|map(attribute='kode')|list %}
+<div class="kolom-grid">
+  {# ---------- Sisi: pratinjau bobot & CR ---------- #}
+  <aside class="kolom-sisi">
+    <section class="kartu" id="pratinjau"
+             data-kodes='{{ kodes|tojson }}' data-batas="{{ CR_LIMIT }}"
+             data-cr-simpan="{{ ahp.cr if ahp else '' }}" aria-live="polite">
+      <div class="kartu-kepala">
+        <div><h2>Bobot &amp; konsistensi</h2><p id="pv-ket">{{ 'Dari nilai tersimpan.' if ahp else 'Penilaian belum lengkap.' }}</p></div>
+      </div>
+      <div class="kartu-isi">
+        {% if ahp %}
+          <span id="pv-status" class="pill {{ 'pill-ok' if ahp.konsisten else 'pill-bad' }}">{{ 'KONSISTEN' if ahp.konsisten else 'TIDAK KONSISTEN' }} · CR {{ ahp.cr|dec(4) }}</span>
+        {% else %}
+          <span id="pv-status" class="pill pill-abu">Belum dapat dihitung</span>
+        {% endif %}
+        <div class="metrik">
+          <div><span>λ maks</span><b id="pv-lambda">{{ ahp.lambda_max|dec(4) if ahp else '-' }}</b></div>
+          <div><span>CI</span><b id="pv-ci">{{ ahp.ci|dec(4) if ahp else '-' }}</b></div>
+          <div><span>RI (n = {{ kodes|length }})</span><b id="pv-ri">{{ ahp.ri|dec(2) if ahp else '-' }}</b></div>
+          <div><span>Batas CR</span><b>≤ {{ CR_LIMIT|dec(2) }}</b></div>
+        </div>
+        {% set lb = [] %}{% set bw = [] %}
+        {% if ahp %}
+          {% for k in kriteria %}
+            {% set _ = lb.append(k.kode ~ ' ' ~ k.nama) %}{% set _ = bw.append(ahp.bobot[loop.index0] * 100) %}
+          {% endfor %}
+        {% endif %}
+        <div class="grafik" id="pv-grafik" data-grafik="batang"
+             data-json='{{ {"label": lb, "nilai": bw}|tojson }}'
+             data-opsi='{{ {"desimal": 2, "lebar": 300, "kiri": 126, "potong": 15, "tinggiBaris": 30, "judul": "Bobot kriteria dalam persen"}|tojson }}'></div>
+        <p class="kecil mt-2 mb-0">Nilai berubah langsung saat Anda mengisi penilaian di samping. Perubahan baru diterapkan dan peringkat dihitung ulang setelah <strong>Simpan</strong>.</p>
+      </div>
+    </section>
+  </aside>
+
+  {# ---------- Utama: formulir ---------- #}
+  <div class="kolom-utama">
+    <form method="post" action="{{ url_for('kriteria_simpan') }}" id="form-kriteria"
+          data-skala='{{ skala|map(attribute=1)|list|tojson }}'
+          data-nama='{{ nama_kriteria|tojson }}'>
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+      <section class="kartu">
+        <div class="kartu-kepala">
+          <div><h2>Kriteria</h2><p>Tipe <strong>Benefit</strong>: makin besar makin baik. Tipe <strong>Cost</strong>: makin kecil makin baik.</p></div>
+        </div>
+        <div class="tabel-bungkus">
+          <table class="tabel-form">
+            <thead><tr><th>Kode</th><th>Nama &amp; alasan dipilih</th><th>Sumber nilai</th><th>Tipe</th></tr></thead>
+            <tbody>
+              {% for k in kriteria %}
+                <tr>
+                  <td><strong>{{ k.kode }}</strong></td>
+                  {% if bisa %}
+                    <td style="min-width:240px"><input class="in-tabel" type="text" name="nama_{{ k.id }}" value="{{ k.nama }}" maxlength="120" required aria-label="Nama {{ k.kode }}">
+                      <input class="in-tabel mt-1" type="text" name="alasan_{{ k.id }}" value="{{ k.alasan or '' }}" placeholder="Alasan dipilih" aria-label="Alasan {{ k.kode }}"></td>
+                    <td style="min-width:200px">
+                      <select class="in-tabel" name="atribut_{{ k.id }}" aria-label="Sumber nilai {{ k.kode }}">
+                        {% for kunci, lbl in atribut_label.items() %}<option value="{{ kunci }}"{{ ' selected' if k.atribut == kunci }}>{{ lbl }}</option>{% endfor %}
+                      </select>
+                    </td>
+                    <td>
+                      <select class="in-tabel" name="tipe_{{ k.id }}" aria-label="Tipe {{ k.kode }}">
+                        {% for t in ['Benefit', 'Cost'] %}<option value="{{ t }}"{{ ' selected' if k.tipe == t }}>{{ t }}</option>{% endfor %}
+                      </select>
+                    </td>
+                  {% else %}
+                    <td><span class="nama-sel">{{ k.nama }}</span><span class="sub">{{ k.alasan or '' }}</span></td>
+                    <td>{{ atribut_label.get(k.atribut, k.atribut) }}</td>
+                    <td><span class="badge {{ 'badge-ok' if k.tipe == 'Benefit' else 'badge-warn' }}">{{ k.tipe }}</span></td>
+                  {% endif %}
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="kartu">
+        <div class="kartu-kepala">
+          <div>
+            <h2>Perbandingan berpasangan (AHP)</h2>
+            <p>Seberapa penting kriteria kiri dibanding kanan? Isi 1–9 (lebih penting) atau 1/2–1/9 (kurang penting).</p>
+          </div>
+        </div>
+        <div class="tabel-bungkus">
+          <table class="tabel-form">
+            <thead><tr><th>Pasangan</th><th class="tengah">Nilai</th><th>Artinya &amp; alasan penilaian</th></tr></thead>
+            <tbody>
+              {% for pb in perbandingan %}
+                <tr>
+                  <td><strong class="nowrap">{{ pb.kode_a }} vs {{ pb.kode_b }}</strong>
+                    <span class="sub">{{ nama_kriteria[pb.kode_a] }} / {{ nama_kriteria[pb.kode_b] }}</span></td>
+                  <td class="tengah">
+                    {% if bisa %}
+                      <input class="saaty" type="text" inputmode="decimal" list="daftar-saaty" name="nilai_{{ pb.id }}" value="{{ pb.nilai|pecahan }}"
+                             data-a="{{ pb.kode_a }}" data-b="{{ pb.kode_b }}" required aria-label="Nilai {{ pb.kode_a }} vs {{ pb.kode_b }}">
+                    {% else %}
+                      <strong data-a="{{ pb.kode_a }}" data-b="{{ pb.kode_b }}" data-nilai="{{ pb.nilai }}">{{ pb.nilai|pecahan }}</strong>
+                    {% endif %}
+                  </td>
+                  <td style="min-width:240px">
+                    <div class="interpretasi" data-interp="{{ pb.kode_a }}|{{ pb.kode_b }}">
+                      {% if pb.nilai == 1 %}Kedua kriteria <b>sama penting</b>
+                      {% elif pb.nilai > 1 %}<b>{{ nama_kriteria[pb.kode_a] }}</b> lebih penting
+                      {% else %}<b>{{ nama_kriteria[pb.kode_b] }}</b> lebih penting{% endif %}
+                    </div>
+                    {% if bisa %}<input class="in-tabel mt-1" type="text" name="alasanp_{{ pb.id }}" value="{{ pb.alasan or '' }}" placeholder="Alasan penilaian" aria-label="Alasan {{ pb.kode_a }} vs {{ pb.kode_b }}">
+                    {% else %}<span class="sub">{{ pb.alasan or '' }}</span>{% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if bisa %}
+          <datalist id="daftar-saaty">
+            {% for v in ['1/9','1/8','1/7','1/6','1/5','1/4','1/3','1/2','1','2','3','4','5','6','7','8','9'] %}<option value="{{ v }}">{% endfor %}
+          </datalist>
+          <div class="bilah-simpan">
+            <span class="kecil" style="margin-right:auto;align-self:center">Nilai kebalikan (mis. C2 vs C1) dihitung otomatis.</span>
+            <button type="submit" class="btn">{{ ikon("check", 18) }}Simpan &amp; hitung ulang</button>
+          </div>
+        {% endif %}
+      </section>
+    </form>
+
+    <details class="kartu lipat">
+      <summary>{{ ikon("chevron", 18) }}Skala perbandingan Saaty</summary>
+      <div class="tabel-bungkus">
+        <table class="tabel-padat">
+          <thead><tr><th class="tengah">Nilai</th><th>Definisi</th><th>Penjelasan</th></tr></thead>
+          <tbody>
+            {% for nilai, definisi, penjelasan in skala %}
+              <tr><td class="tengah"><strong>{{ nilai }}</strong></td><td>{{ definisi }}</td><td>{{ penjelasan }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/kriteria.js') }}" defer></script>
+{% endblock %}

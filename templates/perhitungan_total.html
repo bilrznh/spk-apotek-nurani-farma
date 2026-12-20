@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import kosong_hasil, badge_kategori %}
+
+{% block aksi %}
+  <a class="btn btn-sekunder" href="{{ url_for('report') }}">{{ ikon("file", 18) }}Report</a>
+  <a class="btn" href="{{ url_for('perangkingan') }}">{{ ikon("trophy", 18) }}Perangkingan</a>
+{% endblock %}
+
+{% block content %}
+{% if not hasil %}
+  {{ kosong_hasil(galat, periode_aktif) }}
+{% else %}
+{% set ahp = hasil.ahp %}
+{% set saw = hasil.saw %}
+{% set kr = hasil.kriteria %}
+{% set teratas = hasil.ranking[0] %}
+
+<div class="grid grid-4">
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("pill", 22) }}</span><span class="stat-label">Alternatif obat</span></div>
+    <div class="stat-nilai">{{ hasil.alternatif|length|angka }}</div>
+    <div class="stat-ket">{{ periode_aktif.nama }}</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("sliders", 22) }}</span><span class="stat-label">Kriteria</span></div>
+    <div class="stat-nilai">{{ kr|length }}</div>
+    <div class="stat-ket">{{ hasil.kodes|join(' · ') }}</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon {{ 'ok' if ahp.konsisten else 'bad' }}">{{ ikon("check" if ahp.konsisten else "alert", 22) }}</span><span class="stat-label">Consistency Ratio</span></div>
+    <div class="stat-nilai">{{ ahp.cr|dec(4) }}</div>
+    <div class="stat-ket">{{ 'Konsisten' if ahp.konsisten else 'Tidak konsisten' }} (batas {{ ahp.cr_limit|dec(1) }})</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon ok">{{ ikon("trophy", 22) }}</span><span class="stat-label">Peringkat 1</span></div>
+    <div class="stat-nilai stat-teks" title="{{ teratas.nama }}">{{ teratas.nama }}</div>
+    <div class="stat-ket">Skor V {{ teratas.skor|dec(4) }}</div>
+  </div>
+</div>
+
+{# ---------- Alur ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2>Alur perhitungan</h2><p>Dari data stok sampai rekomendasi pengadaan.</p></div></div>
+  <ol class="alur">
+    <li><span class="langkah-no">1</span><div><strong>Data stok &amp; turunan</strong><span class="kecil">Harga jual, keluar/tahun, sisa stok, laba/tahun dihitung dari data obat.</span></div></li>
+    <li><span class="langkah-no">2</span><div><strong>Bobot kriteria (AHP)</strong><span class="kecil">Perbandingan berpasangan → bobot, CR {{ ahp.cr|dec(4) }}. <a href="{{ url_for('perhitungan_ahp') }}">Detail AHP</a></span></div></li>
+    <li><span class="langkah-no">3</span><div><strong>Normalisasi (SAW)</strong><span class="kecil">Benefit dibagi maks, cost dibagi dari min. <a href="{{ url_for('perhitungan_saw') }}">Detail SAW</a></span></div></li>
+    <li><span class="langkah-no">4</span><div><strong>Skor preferensi V</strong><span class="kecil">Σ bobot × r; urut menurun jadi peringkat.</span></div></li>
+    <li><span class="langkah-no">5</span><div><strong>Kategori prioritas</strong><span class="kecil">Tiga kelompok sama besar. <a href="{{ url_for('perangkingan') }}">Perangkingan</a></span></div></li>
+  </ol>
+</section>
+
+{# ---------- Bobot ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2>Kriteria &amp; bobot</h2><p>Tipe menentukan arah normalisasi; bobot berasal dari AHP.</p></div></div>
+  <div class="tabel-bungkus">
+    <table class="tabel-padat">
+      <thead><tr><th>Kode</th><th>Kriteria</th><th>Tipe</th><th class="angka">Bobot</th><th class="angka">Persen</th><th class="angka">x maks</th><th class="angka">x min (&gt; 0)</th></tr></thead>
+      <tbody>
+        {% for k in kr %}
+          {% set j = loop.index0 %}
+          <tr>
+            <td><strong>{{ k.kode }}</strong></td><td>{{ k.nama }}</td>
+            <td><span class="badge {{ 'badge-ok' if saw.tipe[j] == 'Benefit' else 'badge-warn' }}">{{ saw.tipe[j] }}</span></td>
+            <td class="angka">{{ saw.bobot[j]|dec(4) }}</td><td class="angka"><strong>{{ (saw.bobot[j] * 100)|dec(2) }}%</strong></td>
+            <td class="angka">{{ saw.maks[j]|angka }}</td>
+            <td class="angka">{{ saw.min_positif[j]|angka if saw.min_positif[j] is not none else '-' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{# ---------- Tabel gabungan ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala">
+    <div><h2>Matriks keputusan &amp; hasil akhir</h2><p>Nilai asli (x) per kriteria, skor V, dan peringkat tiap obat. Klik judul kolom untuk mengurutkan.</p></div>
+    <div class="input-ikon kotak-cari">{{ ikon("search", 18) }}<input type="search" placeholder="Cari obat…" data-cari="#tbl-total" aria-label="Cari obat"></div>
+  </div>
+  <div class="tabel-bungkus tabel-gulir">
+    <table class="tabel-padat" id="tbl-total">
+      <thead>
+        <tr>
+          <th class="tengah">No</th><th>Nama obat</th>
+          {% for k in kr %}<th class="angka" title="{{ k.nama }} ({{ saw.tipe[loop.index0] }}, bobot {{ (saw.bobot[loop.index0] * 100)|dec(2) }}%)">{{ k.kode }}</th>{% endfor %}
+          <th class="angka urut" data-urut="angka" tabindex="0">Skor V</th><th class="tengah urut" data-urut="angka" tabindex="0">Peringkat</th><th>Kategori</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in baris %}
+          <tr>
+            <td class="tengah">{{ b.no }}</td><td>{{ b.nama }}</td>
+            {% for v in b.x %}<td class="angka">{{ v|angka }}</td>{% endfor %}
+            <td class="angka" data-nilai="{{ b.skor }}"><strong>{{ b.skor|dec(4) }}</strong></td>
+            <td class="tengah" data-nilai="{{ b.peringkat }}"><strong>{{ b.peringkat }}</strong></td>
+            <td>{{ badge_kategori(b.kategori) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

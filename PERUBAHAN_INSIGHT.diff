@@ -1,0 +1,1061 @@
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/README.md /home/claude/w/apotek_nurani_farma/README.md
+--- /home/claude/f1/apotek_nurani_farma/README.md	2026-12-03 05:05:47.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/README.md	2026-12-13 13:04:27.055144589 +0000
+@@ -116,3 +116,25 @@
+ 
+ Berkas: `static/js/dashboard_drill.js`, `static/js/dashboard_whatif.js`, `templates/partials/drawer_drill.html`.
+ Uji: `python -m unittest tests.test_spk_engine` (engine murni, tanpa DB) dan `python -m unittest discover -s tests` (lengkap).
++
++## Insight: kesimpulan tertulis per peringkat
++
++Setiap obat pada peringkat mendapat kesimpulan tertulis otomatis (`spk_engine.insight_peringkat`) yang dibentuk dari skor V,
++kontribusi tiap kriteria (bobot × r), dan selisih skor dengan peringkat tetangga. Isi: posisi dan kategori, penopang skor,
++faktor penahan skor (kehilangan poin terbesar), jarak antarperingkat (diberi peringatan bila tipis), rekomendasi, serta catatan
++perhatian dari data obat (stok habis, margin negatif, mendekati kedaluwarsa).
++
++Tampil di: **Perangkingan** (kolom "Kesimpulan peringkat", klik untuk membuka, tombol Buka/Tutup semua), **panel drill down**
++detail obat (Dashboard), **Report** (bagian 6 "Kesimpulan per peringkat"), dan **laporan Excel** (kolom "Kesimpulan peringkat" pada sheet Ringkasan).
++Uji: `tests/test_spk_engine.py::TestInsight` dan `tests/test_app.py::TestInsight`.
++
++## Insight periode (ringkasan)
++
++Ringkasan tertulis satu periode dari seluruh hasil perhitungan (`spk_engine.insight_periode`): dasar penilaian (jumlah obat dan
++kriteria, status CR, kriteria paling berpengaruh), hasil (tiga obat teratas, obat terendah, sebaran kategori, rentang skor),
++temuan penting (faktor yang paling sering menopang kelompok Tinggi dan menahan kelompok Rendah, peringkat yang rapat, stok habis,
++mendekati kedaluwarsa, margin negatif), dan saran tindakan. Seluruh kalimat dihitung dari data periode yang ditampilkan.
++
++Tampil di: **Dashboard** dan **Perangkingan** (kartu "Insight [nama periode]"), **Report** (bagian 1, temuan dan saran),
++dan **laporan Excel** (sheet Ringkasan, bagian "5. Insight Periode").
++Uji: `tests/test_spk_engine.py::TestInsightPeriode` dan `tests/test_app.py::TestInsight`.
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/app.py /home/claude/w/apotek_nurani_farma/app.py
+--- /home/claude/f1/apotek_nurani_farma/app.py	2026-12-02 09:56:05.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/app.py	2026-12-13 08:02:21.554135455 +0000
+@@ -285,6 +285,27 @@
+     return out
+ 
+ 
++def info_insight(p: M.Periode) -> dict:
++    """Data operasional per obat untuk catatan 'perhatian' pada insight (stok, margin, kedaluwarsa)."""
++    hari_ini = date.today()
++    info = {}
++    for o in M.obat_periode(p.id):
++        d = parse_kedaluwarsa(o.tgl_kedaluwarsa)
++        info[o.id] = {"sisa_stok": o.sisa_stok, "untung_unit": o.untung_unit,
++                      "kedaluwarsa_hari": (d - hari_ini).days if d else None}
++    return info
++
++
++def insight_periode(p: M.Periode, hasil: dict) -> list:
++    """Kesimpulan tertulis per peringkat (urut peringkat) untuk periode p."""
++    return eng.insight_peringkat(hasil, info_insight(p))
++
++
++def ringkasan_insight(p: M.Periode, hasil: dict) -> dict:
++    """Insight tingkat periode: ringkasan tertulis, temuan penting, dan saran tindakan."""
++    return eng.insight_periode(hasil, info_insight(p), p.nama)
++
++
+ def ahp_cepat(p: M.Periode):
+     """Hanya AHP (tidak butuh data obat) - untuk pill CR di topbar."""
+     if "_ahp" in g and g._ahp[0] == p.id:
+@@ -437,6 +458,7 @@
+     aktif = periode_aktif()
+     return render("dashboard.html", "Dashboard", f"Ringkasan periode {p.nama}", crumbs=[("Beranda", None)],
+                   hasil=hasil, galat=galat, stat=stat, evaluasi=ev, chart=chart, analisis=analisis,
++                  insight_ringkas=ringkasan_insight(p, hasil) if hasil else None,
+                   periode_lihat=p, lihat_lain=(p.id != aktif.id),
+                   kedaluwarsa=kedaluwarsa[:8], riwayat=p.riwayat_upload[:5])
+ 
+@@ -591,6 +613,7 @@
+                                  "skor": k.hasil_saw.skor, "kategori": k.hasil_saw.kategori, "ini": k.id == o.id})
+     return {"jenis": "obat", "id": o.id, "no": o.no, "nama": o.nama, "satuan": o.satuan,
+             "sumber": o.sumber, "sumber_label": o.sumber_label, "skor": skor,
++            "insight": next((i for i in insight_periode(p, hasil) if i["id"] == o.id), None) if hasil else None,
+             "galat_skor": None if skor else (galat or "Perhitungan skor belum tersedia."),
+             "atribut": atribut, "catatan": catatan, "riwayat": {"asal": asal, "periode": periode_lain}}
+ 
+@@ -1109,6 +1132,8 @@
+             sim=eng.simulasi_bobot(hasil, bw) if bw else None,
+             sapuan=eng.sapuan_sensitivitas(hasil, kodes.index(fokus), langkah=10, top_n=5),
+             bobot_persen={k: w * 100 for k, w in zip(kodes, bobot)},
++            insight={i["id"]: i for i in insight_periode(p, hasil)},
++            insight_ringkas=ringkasan_insight(p, hasil),
+             chart={"label": [r["nama"] for r in hasil["ranking"][:15]],
+                    "skor": [r["skor"] for r in hasil["ranking"][:15]]})
+     return render("perangkingan.html", "Perangkingan", f"Peringkat prioritas pengadaan obat — {p.nama}", **ctx)
+@@ -1149,6 +1174,8 @@
+     hasil, galat = hitung_live(p)
+     bw = _bobot_simulasi(hasil, request.args) if hasil else None
+     return render("report.html", "Report", f"Laporan SPK — {p.nama}", hasil=hasil, galat=galat,
++                  insight=insight_periode(p, hasil) if hasil else [],
++                  insight_ringkas=ringkasan_insight(p, hasil) if hasil else None,
+                   evaluasi=eng.evaluasi_peringkat(hasil, 10) if hasil else None,
+                   sim=eng.simulasi_bobot(hasil, bw) if bw else None, periode=p,
+                   dicetak=datetime.now(), alasan={(b.kode_a, b.kode_b): b.alasan for b in p.perbandingan})
+@@ -1169,7 +1196,8 @@
+     buf = X.buat_laporan(p.nama, obat, [k.ke_dict() for k in M.kriteria_periode(p.id)],
+                          M.perbandingan_periode(p.id), p.markup, dicetak_oleh=g.user.nama_lengkap,
+                          simulasi=eng.simulasi_bobot(hasil, bw) if bw else None,
+-                         alasan_ahp={(b.kode_a, b.kode_b): b.alasan for b in p.perbandingan})
++                         alasan_ahp={(b.kode_a, b.kode_b): b.alasan for b in p.perbandingan},
++                         info_insight=info_insight(p))
+     nama = f"Laporan_SPK_{re.sub(r'[^A-Za-z0-9]+', '_', p.nama)}_{date.today():%Y%m%d}.xlsx"
+     return send_file(buf, as_attachment=True, download_name=nama,
+                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/excel_handler.py /home/claude/w/apotek_nurani_farma/excel_handler.py
+--- /home/claude/f1/apotek_nurani_farma/excel_handler.py	2026-12-02 02:59:31.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/excel_handler.py	2026-12-13 08:02:12.515506049 +0000
+@@ -844,7 +844,7 @@
+ # ==========================================================================
+ def buat_laporan(nama_periode: str, obat: list[dict], kriteria: list[dict], perbandingan: dict,
+                  markup: float, dicetak_oleh: str = "", simulasi: dict | None = None,
+-                 alasan_ahp: dict | None = None) -> BytesIO:
++                 alasan_ahp: dict | None = None, info_insight: dict | None = None) -> BytesIO:
+     """
+     Laporan .xlsx: sheet 'Ringkasan' (nilai statis hasil mesin SPK) + 6 sheet berformula
+     + 'Simulasi Bobot' bila `simulasi` (hasil eng.simulasi_bobot) diberikan.
+@@ -889,7 +889,9 @@
+     r += 2
+     _cell(ws, (r, 1), "3. Evaluasi Peringkat", F_BOLD, border=False)
+     r += 1
+-    _head(ws, r, ["Peringkat", "Nama Obat", "Skor V", "Kategori", "Rekomendasi", "Faktor terkuat", "Faktor terlemah"], height=22)
++    _head(ws, r, ["Peringkat", "Nama Obat", "Skor V", "Kategori", "Rekomendasi", "Faktor terkuat", "Faktor terlemah",
++                  "Kesimpulan peringkat"], height=22)
++    insight = {i["peringkat"]: i for i in eng.insight_peringkat(hasil, info_insight)}
+ 
+     def _baris(rec, r):
+         _cell(ws, (r, 1), rec["peringkat"], align=Alignment(horizontal="center"))
+@@ -899,6 +901,14 @@
+         _cell(ws, (r, 5), rec["rekomendasi"])
+         _cell(ws, (r, 6), rec["faktor_kuat"], align=Alignment(horizontal="center"))
+         _cell(ws, (r, 7), rec["faktor_lemah"], align=Alignment(horizontal="center"))
++        ins = insight.get(rec["peringkat"])
++        if ins:
++            teks = ins["kesimpulan"] + ("  PERHATIAN: " + " ".join(ins["perhatian"]) if ins["perhatian"] else "")
++            _cell(ws, (r, 8), teks, align=Alignment(wrap_text=True, vertical="top"))
++            ws.row_dimensions[r].height = max(20, 13.5 * math.ceil(len(teks) / 135) + 4)
++            for kol in range(1, 8):   # semua sel pada baris ini rata atas agar sejajar dengan kesimpulan
++                sel = ws.cell(row=r, column=kol)
++                sel.alignment = Alignment(horizontal=sel.alignment.horizontal, vertical="top", wrap_text=sel.alignment.wrap_text)
+ 
+     r += 1
+     _cell(ws, (r, 1), "Peringkat atas", F_BOLD, fill=FILL_SUB)
+@@ -913,11 +923,31 @@
+     r += 2
+     _cell(ws, (r, 1), "4. Peringkat Lengkap (nilai statis)", F_BOLD, border=False)
+     r += 1
+-    _head(ws, r, ["Peringkat", "Nama Obat", "Skor V", "Kategori", "Rekomendasi", "Faktor terkuat", "Faktor terlemah"], height=22)
++    _head(ws, r, ["Peringkat", "Nama Obat", "Skor V", "Kategori", "Rekomendasi", "Faktor terkuat", "Faktor terlemah",
++                  "Kesimpulan peringkat"], height=22)
+     for rec in hasil["ranking"]:
+         r += 1
+         _baris(rec, r)
+-    for col, w in zip("ABCDEFG", [11, 34, 14, 20, 52, 14, 14]):
++    # 5. Insight periode: ringkasan tertulis dari seluruh hasil perhitungan
++    ip = eng.insight_periode(hasil, info_insight, nama_periode)
++    r += 2
++    _cell(ws, (r, 1), "5. Insight Periode", F_BOLD, border=False)
++
++    def _teks_penuh(r, teks, tebal=False):
++        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=8)
++        _cell(ws, (r, 1), teks, F_BOLD if tebal else F_NORMAL, border=False, align=Alignment(wrap_text=True, vertical="top"))
++        ws.row_dimensions[r].height = max(18, 14 * math.ceil(len(teks) / 230) + 3)
++    for par in ip["paragraf"]:
++        r += 1; _teks_penuh(r, par)
++    if ip["temuan"]:
++        r += 1; _teks_penuh(r, "Temuan penting", True)
++        for t in ip["temuan"]:
++            r += 1; _teks_penuh(r, ("• " if t["jenis"] != "waspada" else "! ") + t["teks"])
++    if ip["saran"]:
++        r += 1; _teks_penuh(r, "Saran tindakan", True)
++        for t in ip["saran"]:
++            r += 1; _teks_penuh(r, "• " + t)
++    for col, w in zip("ABCDEFGH", [11, 34, 14, 20, 52, 14, 14, 105]):
+         ws.column_dimensions[col].width = w
+     ws.page_setup.orientation = "landscape"
+     ws.page_setup.fitToWidth = 1
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/spk_engine.py /home/claude/w/apotek_nurani_farma/spk_engine.py
+--- /home/claude/f1/apotek_nurani_farma/spk_engine.py	2026-12-02 09:53:16.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/spk_engine.py	2026-12-13 08:01:48.291803618 +0000
+@@ -870,3 +870,280 @@
+         "ubah": rincian_ubah, "baris": baris, "ringkasan": ringkasan,
+         "berubah": sum(1 for b in baris if b["selisih_peringkat"] != 0),
+     }
++
++
++# --------------------------------------------------------------------------
++# 10. Insight: kesimpulan tertulis per peringkat (murni, hanya-baca)
++#     Semua kalimat dibentuk dari angka hasil perhitungan (skor V, kontribusi w x r,
++#     nilai r, jarak antarperingkat) sehingga selalu sesuai dengan data periode.
++# --------------------------------------------------------------------------
++AMBANG_PENAHAN = 0.2     # (1 - r) minimal agar sebuah kriteria disebut penahan skor
++AMBANG_PENDUKUNG = 0.2   # porsi minimal kriteria kedua untuk disebut sebagai penopang
++AMBANG_TIPIS = 0.005     # selisih skor di bawah ini dianggap tipis (peringkat mudah bergeser)
++
++
++def _nama_pendek(nama) -> str:
++    """'Sisa Stok (Order − Keluar)' -> 'Sisa Stok' (satuan dibuang agar kalimat ringkas)."""
++    return str(nama or "").split(" (")[0].strip()
++
++
++def _kali(x: float) -> str:
++    return _fmt_koma(x, 0) if x >= 10 else _fmt_koma(x, 1)
++
++
++def insight_peringkat(hasil: dict, info: dict | None = None) -> list[dict]:
++    """
++    Kesimpulan tertulis untuk setiap peringkat, urut sesuai hasil['ranking'].
++
++    info (opsional): {id obat: {'sisa_stok': float, 'untung_unit': float, 'kedaluwarsa_hari': int}}
++    dipakai untuk catatan 'perhatian' (stok habis, margin negatif, mendekati kedaluwarsa).
++    Tiap elemen: id, peringkat, nama, skor, kategori, ringkas, kalimat[], kesimpulan, tindakan,
++    perhatian[], pendorong{}, penahan{} atau None.
++    """
++    info = info or {}
++    kodes, saw, kr = hasil["kodes"], hasil["saw"], hasil["kriteria"]
++    bobot, rk = saw["bobot"], hasil["ranking"]
++    n, m = len(rk), len(kodes)
++
++    def ref(j: int) -> str:
++        return f"{_nama_pendek(kr[j].get('nama'))} ({kodes[j]})"
++
++    hasil_insight = []
++    for idx, rec in enumerate(rk):
++        k, skor, nama, kat = rec["peringkat"], rec["skor"], rec["nama"], rec["kategori"]
++        kontrib, r = rec["terbobot"], rec["r"]
++        porsi = [(kontrib[j] / skor if skor > 0 else 0.0) for j in range(m)]
++        urut = sorted(range(m), key=lambda j: (-kontrib[j], j))
++        j1 = urut[0]
++        j2 = urut[1] if m > 1 and porsi[urut[1]] >= AMBANG_PENDUKUNG else None
++
++        # 1) posisi
++        if k == 1:
++            posisi = f"{nama} menempati peringkat pertama dari {n} obat dengan skor V {_fmt_koma(skor, 4)} dan masuk {kat}."
++        elif k == n:
++            posisi = f"{nama} berada di peringkat terakhir ({k} dari {n}) dengan skor V {_fmt_koma(skor, 4)} dan masuk {kat}."
++        else:
++            posisi = f"{nama} berada di peringkat {k} dari {n} dengan skor V {_fmt_koma(skor, 4)} dan masuk {kat}."
++
++        # 2) penopang skor
++        kondisi1 = ("nilainya terbaik di antara seluruh obat" if r[j1] >= 0.999
++                    else f"nilainya mencapai {_fmt_koma(r[j1] * 100, 0)}% dari kondisi terbaik")
++        penopang = (f"Skor ini terutama ditopang oleh {ref(j1)} dengan sumbangan {_fmt_koma(kontrib[j1], 4)} poin "
++                    f"atau {_fmt_koma(porsi[j1] * 100, 0)}% dari skor, {kondisi1}.")
++        if j2 is not None:
++            penopang += f" Penopang berikutnya adalah {ref(j2)} dengan sumbangan {_fmt_koma(porsi[j2] * 100, 0)}% dari skor."
++
++        # 3) penahan skor: kriteria dengan kehilangan poin (w x (1 - r)) terbesar
++        rugi = [bobot[j] * (1 - r[j]) for j in range(m)]
++        jt = max(range(m), key=lambda j: (rugi[j], -j))
++        penahan = None
++        if (1 - r[jt]) >= AMBANG_PENAHAN and rugi[jt] > 0:
++            if kr[jt].get("tipe") == TIPE_COST and r[jt] > 0:
++                kondisi = f"nilainya sekitar {_kali(1 / r[jt])} kali lebih besar dari nilai terkecil"
++            else:
++                kondisi = f"nilainya baru mencapai {_fmt_koma(r[jt] * 100, 0)}% dari nilai tertinggi"
++            kalimat_tahan = (f"Faktor yang paling menahan skor adalah {ref(jt)} karena {kondisi}, sehingga skor "
++                             f"kehilangan sekitar {_fmt_koma(rugi[jt], 4)} poin dari bobotnya ({_fmt_koma(bobot[jt], 4)}).")
++            penahan = {"kode": kodes[jt], "nama": _nama_pendek(kr[jt].get("nama")), "kehilangan": rugi[jt], "r": r[jt]}
++        else:
++            kalimat_tahan = "Tidak ada kriteria yang menahan skor secara berarti karena seluruh nilainya sudah mendekati kondisi terbaik."
++
++        # 4) jarak dengan peringkat tetangga
++        atas = rk[idx - 1] if idx > 0 else None
++        bawah = rk[idx + 1] if idx < n - 1 else None
++        if atas is None and bawah is not None:
++            d = skor - bawah["skor"]
++            jarak = f"Skor ini unggul {_fmt_koma(d, 4)} poin dari peringkat {bawah['peringkat']} ({bawah['nama']})"
++            tipis = d < AMBANG_TIPIS
++        elif bawah is None and atas is not None:
++            d = atas["skor"] - skor
++            jarak = f"Skor ini tertinggal {_fmt_koma(d, 4)} poin dari peringkat {atas['peringkat']} ({atas['nama']})"
++            tipis = d < AMBANG_TIPIS
++        elif atas is not None and bawah is not None:
++            da, db = atas["skor"] - skor, skor - bawah["skor"]
++            jarak = (f"Selisih skor dengan peringkat {atas['peringkat']} ({atas['nama']}) sebesar {_fmt_koma(da, 4)} poin "
++                     f"dan dengan peringkat {bawah['peringkat']} ({bawah['nama']}) sebesar {_fmt_koma(db, 4)} poin")
++            tipis = min(da, db) < AMBANG_TIPIS
++        else:
++            jarak, tipis = "", False
++        if jarak:
++            jarak += (", sehingga posisinya mudah bergeser bila data atau bobot berubah." if tipis else ".")
++
++        # 5) tindakan
++        tindakan = rekomendasi_prioritas(kat)
++
++        # catatan perhatian dari data obat (opsional)
++        perhatian = []
++        x = info.get(rec.get("id"), {})
++        if x.get("sisa_stok") is not None and x["sisa_stok"] <= 0:
++            perhatian.append(f"Sisa stok {_fmt_koma(x['sisa_stok'], 0)}: stok habis atau minus, periksa data order atau lakukan restock bila dibutuhkan.")
++        if x.get("untung_unit") is not None and x["untung_unit"] < 0:
++            perhatian.append("Keuntungan per unit negatif, tinjau kembali harga jual.")
++        h = x.get("kedaluwarsa_hari")
++        if h is not None:
++            if h < 0:
++                perhatian.append(f"Sudah melewati masa kedaluwarsa ({_fmt_koma(-h, 0)} hari lalu), tarik dari rak.")
++            elif h <= 90:
++                perhatian.append(f"Kedaluwarsa {_fmt_koma(h, 0)} hari lagi, jangan menambah stok besar sebelum stok lama terjual.")
++            elif h <= 180:
++                perhatian.append(f"Kedaluwarsa dalam {_fmt_koma(h, 0)} hari, perhatikan perputaran stok.")
++
++        kalimat = [s for s in (posisi, penopang, kalimat_tahan, jarak, f"Rekomendasi: {tindakan}") if s]
++        ringkas = f"Ditopang {ref(j1)}" + (f", ditahan {ref(jt)}" if penahan else "")
++        hasil_insight.append({
++            "id": rec.get("id"), "peringkat": k, "nama": nama, "skor": skor, "kategori": kat,
++            "ringkas": ringkas, "kalimat": kalimat, "kesimpulan": " ".join(kalimat), "tindakan": tindakan,
++            "perhatian": perhatian,
++            "pendorong": {"kode": kodes[j1], "nama": _nama_pendek(kr[j1].get("nama")), "kontribusi": kontrib[j1], "porsi": porsi[j1]},
++            "penahan": penahan,
++        })
++    return hasil_insight
++
++
++# --------------------------------------------------------------------------
++# 11. Insight periode: ringkasan tertulis dari seluruh hasil perhitungan (murni, hanya-baca)
++# --------------------------------------------------------------------------
++BATAS_KEDALUWARSA_HARI = 180     # obat dengan sisa umur <= batas ini dicatat pada temuan
++
++
++def _daftar_nama(nama: list, maks: int = 3, lainnya: bool = True) -> str:
++    """['A','B','C','D'] -> 'A, B, C, dan 1 obat lainnya' (lainnya=False: 'A, B, dan C')."""
++    nama = list(nama)
++    tampil, sisa = nama[:maks], (len(nama) - maks if lainnya else 0)
++    if len(tampil) == 1:
++        s = tampil[0]
++    elif len(tampil) == 2 and sisa <= 0:
++        s = f"{tampil[0]} dan {tampil[1]}"
++    elif sisa <= 0:
++        s = ", ".join(tampil[:-1]) + f", dan {tampil[-1]}"
++    else:
++        s = ", ".join(tampil)
++    return s + (f", dan {sisa} obat lainnya" if sisa > 0 else "")
++
++
++def insight_periode(hasil: dict, info: dict | None = None, nama_periode: str = "") -> dict:
++    """
++    Ringkasan insight satu periode dari hasil jalankan_spk().
++
++    info (opsional): {id obat: {'sisa_stok','untung_unit','kedaluwarsa_hari'}} untuk temuan operasional.
++    Mengembalikan: judul, paragraf[] (dasar penilaian, hasil), temuan[{jenis: info|waspada|ok, teks}],
++    saran[], statistik{}.
++    """
++    info = info or {}
++    kodes, saw, kr, ahp = hasil["kodes"], hasil["saw"], hasil["kriteria"], hasil["ahp"]
++    rk, bobot = hasil["ranking"], saw["bobot"]
++    n, m = len(rk), len(kodes)
++
++    def ref(j: int) -> str:
++        return f"{_nama_pendek(kr[j].get('nama'))} ({kodes[j]})"
++
++    def pct(x: float, d: int = 2) -> str:
++        return _fmt_koma(x * 100, d) + "%"
++
++    # ---- paragraf 1: dasar penilaian
++    awal = f"Pada {nama_periode}" if nama_periode else "Pada periode ini"
++    konsisten, cr, batas = ahp["konsisten"], ahp["cr"], ahp["cr_limit"]
++    k1 = (f"{awal}, sistem menilai {n} obat dengan {m} kriteria. Penilaian AHP "
++          f"{'konsisten' if konsisten else 'tidak konsisten'} (CR {_fmt_koma(cr, 4)} dengan batas {_fmt_koma(batas, 1)}), "
++          + ("sehingga bobot kriteria layak dipakai." if konsisten
++             else "sehingga bobot kriteria sebaiknya direvisi sebelum hasil dipakai sebagai acuan."))
++    urut_w = sorted(range(m), key=lambda j: (-bobot[j], j))
++    if m >= 2:
++        a, b = urut_w[0], urut_w[1]
++        k2 = (f"Kriteria paling berpengaruh adalah {ref(a)} dengan bobot {pct(bobot[a])}, disusul {ref(b)} sebesar "
++              f"{pct(bobot[b])}. Keduanya bersama-sama memegang {pct(bobot[a] + bobot[b])} dari total bobot.")
++    else:
++        k2 = f"Satu-satunya kriteria adalah {ref(urut_w[0])} dengan bobot {pct(bobot[urut_w[0]])}."
++
++    # ---- paragraf 2: hasil peringkat
++    skor = [r["skor"] for r in rk]
++    top = rk[:min(3, n)]
++    if len(top) == 1:
++        k3 = f"Satu-satunya obat yang dinilai adalah {top[0]['nama']} dengan skor V {_fmt_koma(top[0]['skor'], 4)}."
++    else:
++        item = [f"{r['nama']} ({_fmt_koma(r['skor'], 4)})" for r in top]
++        daftar = item[0] + f" dan {item[1]}" if len(item) == 2 else ", ".join(item[:-1]) + f", dan {item[-1]}"
++        k3 = f"Obat dengan prioritas pengadaan tertinggi adalah {daftar}."
++        k3 += f" Peringkat pertama unggul {_fmt_koma(rk[0]['skor'] - rk[1]['skor'], 4)} poin dari peringkat kedua."
++    if n >= 2:
++        k3 += f" Prioritas terendah ada pada {rk[-1]['nama']} dengan skor {_fmt_koma(rk[-1]['skor'], 4)}."
++    jumlah = {nm: sum(1 for r in rk if r["kategori"] == nm) for nm, _ in KATEGORI_PRIORITAS}
++    nm_t, nm_s, nm_r = [nm for nm, _ in KATEGORI_PRIORITAS][:3]
++    rata = sum(skor) / n if n else 0.0
++    k4 = (f"Sebarannya {jumlah[nm_t]} obat {nm_t}, {jumlah[nm_s]} obat {nm_s}, dan {jumlah[nm_r]} obat {nm_r}. "
++          f"Skor V berkisar dari {_fmt_koma(min(skor), 4)} sampai {_fmt_koma(max(skor), 4)} dengan rata-rata {_fmt_koma(rata, 4)}.")
++
++    # ---- temuan
++    per_rank = insight_peringkat(hasil, info)
++    temuan = []
++    tinggi = [r for r in rk if r["kategori"] == nm_t]
++    if tinggi:
++        hit = {}
++        for r in tinggi: hit[r["faktor_kuat"]] = hit.get(r["faktor_kuat"], 0) + 1
++        kode, c = max(hit.items(), key=lambda kv: (kv[1], -kodes.index(kv[0])))
++        temuan.append({"jenis": "info", "teks": f"Pada kelompok {nm_t}, {ref(kodes.index(kode))} paling sering menjadi faktor terkuat ({c} dari {len(tinggi)} obat)."})
++    rendah = [i for i in per_rank if i["kategori"] == nm_r and i["penahan"]]
++    if rendah:
++        hit = {}
++        for i in rendah: hit[i["penahan"]["kode"]] = hit.get(i["penahan"]["kode"], 0) + 1
++        kode, c = max(hit.items(), key=lambda kv: (kv[1], -kodes.index(kv[0])))
++        temuan.append({"jenis": "info", "teks": f"Pada kelompok {nm_r}, penyebab utamanya adalah nilai {ref(kodes.index(kode))} yang jauh dari kondisi terbaik ({c} dari {len([i for i in per_rank if i['kategori'] == nm_r])} obat)."})
++    tipis = set()
++    for i in range(n - 1):
++        if rk[i]["skor"] - rk[i + 1]["skor"] < AMBANG_TIPIS:
++            tipis.update((i, i + 1))
++    if tipis:
++        awal_r, akhir_r = min(tipis) + 1, max(tipis) + 1
++        if len(tipis) >= max(3, 0.3 * n):
++            teks = (f"Skor {len(tipis)} dari {n} obat berselisih kurang dari {_fmt_koma(AMBANG_TIPIS, 4)} dengan peringkat di sebelahnya, "
++                    f"terutama pada peringkat {awal_r} sampai {akhir_r}. Perbedaan peringkat di area ini kecil dan mudah bergeser bila data atau bobot berubah, "
++                    "jadi jangan dibaca sebagai perbedaan prioritas yang tegas.")
++        else:
++            teks = (f"{len(tipis)} obat memiliki selisih skor kurang dari {_fmt_koma(AMBANG_TIPIS, 4)} dengan peringkat di sebelahnya, "
++                    "sehingga posisinya mudah bergeser bila data atau bobot berubah.")
++        temuan.append({"jenis": "waspada", "teks": teks})
++
++    nama_id = {r["id"]: r for r in rk}
++    habis = [r for r in rk if info.get(r["id"], {}).get("sisa_stok") is not None and info[r["id"]]["sisa_stok"] <= 0]
++    if habis:
++        penting = [r["nama"] for r in habis if r["kategori"] in (nm_t, nm_s)]
++        teks = f"{len(habis)} obat berstok habis atau minus ({_daftar_nama([r['nama'] for r in habis])})."
++        if penting:
++            teks += f" Di antaranya {len(penting)} obat berkategori {nm_t} atau {nm_s.replace('Prioritas ', '')} yang perlu segera direstock: {_daftar_nama(penting)}."
++        temuan.append({"jenis": "waspada", "teks": teks})
++    exp = [(r, info[r["id"]]["kedaluwarsa_hari"]) for r in rk
++           if info.get(r["id"], {}).get("kedaluwarsa_hari") is not None and info[r["id"]]["kedaluwarsa_hari"] <= BATAS_KEDALUWARSA_HARI]
++    if exp:
++        lewat = [r["nama"] for r, h in exp if h < 0]
++        teks = f"{len(exp)} obat sudah atau hampir kedaluwarsa (sisa umur {BATAS_KEDALUWARSA_HARI} hari atau kurang): {_daftar_nama([r['nama'] for r, _ in exp])}."
++        if lewat:
++            teks += f" Sebanyak {len(lewat)} di antaranya sudah lewat masa kedaluwarsa."
++        temuan.append({"jenis": "waspada", "teks": teks})
++    rugi = [r["nama"] for r in rk if info.get(r["id"], {}).get("untung_unit") is not None and info[r["id"]]["untung_unit"] < 0]
++    if rugi:
++        temuan.append({"jenis": "waspada", "teks": f"{len(rugi)} obat memiliki keuntungan per unit negatif ({_daftar_nama(rugi)}), tinjau harga jualnya."})
++    if info and not (habis or exp or rugi):
++        temuan.append({"jenis": "ok", "teks": "Tidak ada obat dengan stok habis, margin negatif, atau masa kedaluwarsa yang dekat."})
++
++    # ---- saran
++    saran = []
++    if not konsisten:
++        saran.append("Revisi nilai perbandingan berpasangan terlebih dahulu karena CR melebihi batas konsistensi.")
++    if jumlah[nm_t]:
++        saran.append(f"Utamakan pengadaan untuk {jumlah[nm_t]} obat {nm_t}, dimulai dari {_daftar_nama([r['nama'] for r in tinggi], 3, lainnya=False)}.")
++    if jumlah[nm_s]:
++        saran.append(f"Pesan sesuai kebutuhan untuk {jumlah[nm_s]} obat {nm_s} dan pantau perputarannya.")
++    if jumlah[nm_r]:
++        saran.append(f"Tunda atau kurangi pengadaan {jumlah[nm_r]} obat {nm_r} dan evaluasi perputaran stoknya.")
++    if habis and [r for r in habis if r["kategori"] in (nm_t, nm_s)]:
++        saran.append("Periksa data order lalu restock obat berstok habis yang berprioritas tinggi atau sedang.")
++    if exp:
++        saran.append("Habiskan stok yang mendekati kedaluwarsa sebelum menambah pembelian obat yang sama.")
++
++    return {
++        "judul": f"Insight {nama_periode}" if nama_periode else "Insight periode",
++        "paragraf": [f"{k1} {k2}", f"{k3} {k4}"],
++        "temuan": temuan, "saran": saran,
++        "statistik": {"jumlah_obat": n, "jumlah_kriteria": m, "cr": cr, "konsisten": konsisten, "kategori": jumlah,
++                      "skor_maks": max(skor), "skor_min": min(skor), "skor_rata2": rata, "obat_selisih_tipis": len(tipis)},
++    }
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/static/css/style.css /home/claude/w/apotek_nurani_farma/static/css/style.css
+--- /home/claude/f1/apotek_nurani_farma/static/css/style.css	2026-12-07 05:51:16.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/static/css/style.css	2026-12-13 08:02:33.872441682 +0000
+@@ -849,3 +849,43 @@
+ .wi-tambah { align-self: start; margin-top: 27px; }
+ @media (max-width: 720px) { .wi-tambah { margin-top: 0; } }
+ .wi-ringkas .pill { white-space: normal; max-width: 100%; }
++
++/* ==========================================================================
++   Insight: kesimpulan tertulis per peringkat
++   ========================================================================== */
++.toolbar-kanan { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
++td.insight-sel { min-width: 270px; max-width: 360px; }
++#tbl-peringkat tbody td { vertical-align: top; }
++.insight-toggle { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: .86rem; line-height: 1.4; color: var(--ink-2); text-align: left; cursor: pointer; }
++.insight-toggle:hover .insight-ringkas { color: var(--primary-d); text-decoration: underline; }
++.insight-ikon { flex: none; width: 0; height: 0; margin-top: 5px; border-left: 6px solid var(--primary-d); border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s; }
++.insight-toggle[aria-expanded="true"] .insight-ikon { transform: rotate(90deg); }
++.insight-flag { flex: none; margin-left: auto; }
++#tbl-peringkat tr.baris-insight > td { padding: 0 22px 14px; background: var(--surface); border-top: 0; }
++#tbl-peringkat tr.baris-insight .insight-isi { margin: 0; padding: 12px 16px; background: var(--surface-2); border-left: 3px solid var(--primary); border-radius: 0 var(--radius-s) var(--radius-s) 0; font-size: .9rem; line-height: 1.6; max-width: 980px; }
++.insight-isi p { margin: 0 0 6px; }
++.insight-isi p:last-child { margin-bottom: 0; }
++.insight-isi .catatan-daftar { margin-top: 8px; }
++.drill-seksi .insight-teks { line-height: 1.6; margin: 0 0 8px; }
++
++/* Report: daftar kesimpulan */
++.kesimpulan-daftar { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
++.kesimpulan-item { padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-s); break-inside: avoid; page-break-inside: avoid; }
++.kesimpulan-kepala { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
++.kesimpulan-item p { margin: 0 0 3px; font-size: .9rem; line-height: 1.55; }
++.kesimpulan-perhatian { color: #6d470a; }
++
++/* Insight periode (ringkasan) */
++.insight-par { margin: 0 0 10px; line-height: 1.65; }
++.insight-kolom { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px 28px; margin-top: 14px; }
++.insight-sub { margin: 0 0 8px; font-size: .92rem; }
++.insight-sub-laporan { margin-top: 14px; }
++.temuan-daftar, .saran-daftar { margin: 0; padding: 0; display: grid; gap: 8px; font-size: .9rem; line-height: 1.55; }
++.temuan-daftar { list-style: none; }
++.temuan-daftar li { padding: 8px 12px; border: 1px solid var(--line); border-left-width: 3px; border-left-color: var(--primary); border-radius: var(--radius-s); background: var(--surface-2); }
++.temuan-daftar li.waspada { border-left-color: #d79b00; background: var(--warn-soft); color: #5e3f08; }
++.temuan-daftar li.ok { border-left-color: var(--ok); background: var(--ok-soft); color: #14553d; }
++.saran-daftar { padding-left: 20px; }
++.saran-daftar li { padding-left: 4px; }
++@media (max-width: 900px) { .insight-kolom { grid-template-columns: minmax(0, 1fr); } }
++@media print { .temuan-daftar li, .saran-daftar li { break-inside: avoid; } }
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/static/js/app.js /home/claude/w/apotek_nurani_farma/static/js/app.js
+--- /home/claude/f1/apotek_nurani_farma/static/js/app.js	2026-12-03 05:02:01.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/static/js/app.js	2026-12-11 11:53:34.461200752 +0000
+@@ -230,11 +230,14 @@
+   function terapkanSaring(tbl) {
+     var st = saring[tbl.id] || {};
+     var q = (st.q || "").toLowerCase(), kat = st.kat || "";
+-    var baris = $$("tbody tr", tbl), tampil = 0;
++    // baris pendamping (.baris-insight) mengikuti baris induknya dan tidak ikut dihitung
++    var baris = $$("tbody tr", tbl).filter(function (tr) { return !tr.classList.contains("baris-insight"); }), tampil = 0;
+     baris.forEach(function (tr) {
+-      var ok = (!q || tr.textContent.toLowerCase().indexOf(q) >= 0) &&
++      var ok = (!q || (tr.getAttribute("data-teks") || tr.textContent).toLowerCase().indexOf(q) >= 0) &&
+                (!kat || tr.getAttribute("data-kat") === kat);
+       tr.hidden = !ok;
++      var det = tr.nextElementSibling;
++      if (det && det.classList.contains("baris-insight")) det.hidden = !ok || !det.classList.contains("terbuka");
+       if (ok) tampil++;
+     });
+     var info = document.getElementById("hitung-" + tbl.id);
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/static/js/dashboard_drill.js /home/claude/w/apotek_nurani_farma/static/js/dashboard_drill.js
+--- /home/claude/f1/apotek_nurani_farma/static/js/dashboard_drill.js	2026-12-07 05:50:26.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/static/js/dashboard_drill.js	2026-12-12 05:16:02.797245465 +0000
+@@ -349,7 +349,18 @@
+       f.appendChild(seksi(null, [blokMetrik([
+         ["Skor preferensi V", ang(s.skor, 4)], ["Peringkat", "#" + s.peringkat + " / " + s.total],
+         ["Kategori", s.kategori], ["Faktor kuat / lemah", s.faktor_kuat + " / " + s.faktor_lemah]
+-      ]), E("p", { "class": "interpretasi mt-1 mb-0" }, [E("b", { teks: "Rekomendasi: " }), s.rekomendasi])]));
++      ])]));
++      var ins = d.insight;
++      if (ins) {   // kesimpulan tertulis: kalimat terakhir (rekomendasi) ditampilkan terpisah
++        var isi = [E("p", { "class": "insight-teks", teks: ins.kalimat.slice(0, -1).join(" ") }),
++                   E("p", { "class": "insight-rekomendasi mb-0" }, [E("b", { teks: "Rekomendasi: " }), ins.tindakan])];
++        if (ins.perhatian && ins.perhatian.length) {
++          isi.push(E("ul", { "class": "catatan-daftar mt-1" }, ins.perhatian.map(function (t) { return E("li", { "class": "warn", teks: t }); })));
++        }
++        f.appendChild(seksi("Kesimpulan peringkat", isi));
++      } else {
++        f.appendChild(seksi(null, [E("p", { "class": "interpretasi mb-0" }, [E("b", { teks: "Rekomendasi: " }), s.rekomendasi])]));
++      }
+ 
+       // komposisi skor
+       var bar = E("div", { "class": "komposisi", role: "img",
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/templates/dashboard.html /home/claude/w/apotek_nurani_farma/templates/dashboard.html
+--- /home/claude/f1/apotek_nurani_farma/templates/dashboard.html	2026-12-07 05:51:11.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/templates/dashboard.html	2026-12-13 08:02:21.554552874 +0000
+@@ -68,6 +68,14 @@
+   </div>
+ </div>
+ 
++{# ---------- Insight periode ---------- #}
++{% if insight_ringkas %}
++<section class="kartu mt-3 insight-periode" id="insight-periode" aria-labelledby="ip-judul">
++  <div class="kartu-kepala"><div><h2 id="ip-judul">{{ insight_ringkas.judul }}</h2><p>Ringkasan tertulis dari hasil perhitungan AHP dan SAW pada periode ini.</p></div></div>
++  <div class="kartu-isi">{% set ip = insight_ringkas %}{% include "partials/insight_periode.html" %}</div>
++</section>
++{% endif %}
++
+ {% if hasil %}
+   {# ---------- Grafik ---------- #}
+   {% set lb = [] %}{% set bw = [] %}
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/templates/partials/insight_periode.html /home/claude/w/apotek_nurani_farma/templates/partials/insight_periode.html
+--- /home/claude/f1/apotek_nurani_farma/templates/partials/insight_periode.html	1970-01-01 00:00:00.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/templates/partials/insight_periode.html	2026-12-13 08:02:21.554376190 +0000
+@@ -0,0 +1,21 @@
++{# Isi insight periode. Butuh variabel: ip (hasil eng.insight_periode).
++   ip_tanpa_paragraf = true -> hanya temuan dan saran (dipakai pada Report yang sudah punya paragraf ringkasan). #}
++{% if not ip_tanpa_paragraf %}
++  {% for par in ip.paragraf %}<p class="insight-par">{{ par }}</p>{% endfor %}
++{% endif %}
++<div class="insight-kolom">
++  <div>
++    <h3 class="insight-sub">Temuan penting</h3>
++    {% if ip.temuan %}
++      <ul class="temuan-daftar">
++        {% for t in ip.temuan %}<li class="{{ t.jenis }}">{{ t.teks }}</li>{% endfor %}
++      </ul>
++    {% else %}<p class="kecil mb-0">Belum ada temuan khusus pada periode ini.</p>{% endif %}
++  </div>
++  <div>
++    <h3 class="insight-sub">Saran tindakan</h3>
++    {% if ip.saran %}
++      <ol class="saran-daftar">{% for t in ip.saran %}<li>{{ t }}</li>{% endfor %}</ol>
++    {% else %}<p class="kecil mb-0">Belum ada saran tindakan.</p>{% endif %}
++  </div>
++</div>
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/templates/perangkingan.html /home/claude/w/apotek_nurani_farma/templates/perangkingan.html
+--- /home/claude/f1/apotek_nurani_farma/templates/perangkingan.html	2026-12-01 23:10:10.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/templates/perangkingan.html	2026-12-13 08:02:33.871127510 +0000
+@@ -42,6 +42,12 @@
+   </div>
+ </div>
+ 
++{# ---------- Insight periode ---------- #}
++<section class="kartu mt-3 insight-periode" id="insight-periode" aria-labelledby="ip-judul">
++  <div class="kartu-kepala"><div><h2 id="ip-judul">{{ insight_ringkas.judul }}</h2><p>Ringkasan tertulis dari hasil perhitungan AHP dan SAW pada periode ini.</p></div></div>
++  <div class="kartu-isi">{% set ip = insight_ringkas %}{% include "partials/insight_periode.html" %}</div>
++</section>
++
+ {# ---------- Grafik & sebaran ---------- #}
+ <div class="grid grid-2-1 mt-3">
+   <section class="kartu">
+@@ -119,6 +125,10 @@
+       <option value="">Semua kategori</option>
+       {% for nama in evaluasi.per_kategori %}<option value="{{ nama }}">{{ nama }}</option>{% endfor %}
+     </select>
++    <div class="toolbar-kanan">
++      <button type="button" class="btn btn-s btn-sekunder" id="insight-buka">Buka semua kesimpulan</button>
++      <button type="button" class="btn btn-s btn-bersih" id="insight-tutup">Tutup semua</button>
++    </div>
+   </div>
+   <div class="tabel-bungkus tabel-gulir">
+     <table id="tbl-peringkat">
+@@ -126,17 +136,34 @@
+         <tr>
+           <th class="tengah">Peringkat</th><th>Nama obat</th><th class="angka">Skor V</th><th>Kategori</th><th>Rekomendasi</th>
+           <th class="tengah" title="Kriteria dengan kontribusi terbesar / terkecil">Kuat / lemah</th>
++          <th title="Kesimpulan tertulis per peringkat. Klik untuk membuka">Kesimpulan peringkat</th>
+         </tr>
+       </thead>
+       <tbody>
+         {% for r in hasil.ranking %}
+-          <tr data-kat="{{ r.kategori }}">
++          {% set ins = insight[r.id] %}
++          <tr data-kat="{{ r.kategori }}" data-teks="{{ r.peringkat }} {{ r.nama }} {{ r.satuan or '' }} {{ r.kategori }} {{ r.rekomendasi }} {{ r.faktor_kuat }} {{ r.faktor_lemah }}">
+             <td class="tengah"><strong>{{ r.peringkat }}</strong></td>
+             <td>{{ r.nama }}{% if r.satuan %}<span class="sub">{{ r.satuan }}</span>{% endif %}</td>
+             <td class="angka">{{ r.skor|dec(4) }}</td>
+             <td>{{ badge_kategori(r.kategori) }}</td>
+             <td class="interpretasi" style="min-width:230px">{{ r.rekomendasi }}</td>
+             <td class="tengah nowrap"><span class="badge badge-ok">{{ r.faktor_kuat }}</span> <span class="badge badge-warn">{{ r.faktor_lemah }}</span></td>
++            <td class="insight-sel">
++              <button type="button" class="insight-toggle" aria-expanded="false" aria-controls="ins-{{ r.id }}" title="Buka atau tutup kesimpulan peringkat">
++                <span class="insight-ikon" aria-hidden="true"></span><span class="insight-ringkas">{{ ins.ringkas }}</span>
++                {% if ins.perhatian %}<span class="badge badge-warn insight-flag" title="Ada catatan perhatian">Perhatian</span>{% endif %}
++              </button>
++            </td>
++          </tr>
++          <tr class="baris-insight" id="ins-{{ r.id }}" hidden>
++            <td colspan="7">
++              <div class="insight-isi">
++                <p class="insight-teks">{{ ins.kalimat[:-1]|join(' ') }}</p>
++                <p class="insight-rekomendasi"><strong>Rekomendasi:</strong> {{ ins.tindakan }}</p>
++                {% if ins.perhatian %}<ul class="catatan-daftar">{% for t in ins.perhatian %}<li class="warn">{{ t }}</li>{% endfor %}</ul>{% endif %}
++              </div>
++            </td>
+           </tr>
+         {% endfor %}
+       </tbody>
+@@ -257,5 +284,26 @@
+ {% endblock %}
+ 
+ {% block scripts %}
++<script>
++(function () {
++  var tbl = document.getElementById("tbl-peringkat");
++  if (!tbl) return;
++  function atur(btn, buka) {
++    var tr = btn.closest("tr"), det = tr.nextElementSibling;
++    btn.setAttribute("aria-expanded", buka ? "true" : "false");
++    det.classList.toggle("terbuka", buka);
++    det.hidden = !buka || tr.hidden;
++  }
++  tbl.addEventListener("click", function (e) {
++    var btn = e.target.closest(".insight-toggle");
++    if (btn) atur(btn, btn.getAttribute("aria-expanded") !== "true");
++  });
++  /* Buka semua: hanya baris yang terlihat (mengikuti pencarian/filter). Tutup semua: seluruh baris. */
++  function semua(buka) { tbl.querySelectorAll(".insight-toggle").forEach(function (b) { if (!buka || !b.closest("tr").hidden) atur(b, buka); }); }
++  var bb = document.getElementById("insight-buka"), bt = document.getElementById("insight-tutup");
++  if (bb) bb.addEventListener("click", function () { semua(true); });
++  if (bt) bt.addEventListener("click", function () { semua(false); });
++})();
++</script>
+ {% if hasil %}<script src="{{ url_for('static', filename='js/perangkingan.js') }}" defer></script>{% endif %}
+ {% endblock %}
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/templates/report.html /home/claude/w/apotek_nurani_farma/templates/report.html
+--- /home/claude/f1/apotek_nurani_farma/templates/report.html	2026-12-01 23:10:10.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/templates/report.html	2026-12-13 08:02:33.871588409 +0000
+@@ -56,6 +56,10 @@
+         Sebaran kategori:
+         {% for nama, jml in evaluasi.per_kategori.items() %}{{ nama|lower }} {{ jml }} obat{{ ', ' if not loop.last else '.' }}{% endfor %}
+       </p>
++          {% if insight_ringkas %}
++        <h3 class="insight-sub insight-sub-laporan">Insight periode</h3>
++        {% set ip = insight_ringkas %}{% set ip_tanpa_paragraf = true %}{% include "partials/insight_periode.html" %}
++      {% endif %}
+     </div>
+   </section>
+ 
+@@ -142,9 +146,27 @@
+     </div>
+   </section>
+ 
+-  {# ---------- 6. Simulasi ---------- #}
++  {# ---------- 6. Kesimpulan per peringkat ---------- #}
++  <section class="kartu laporan-bagian">
++    <div class="kartu-kepala"><h2><span class="langkah-no">6</span>Kesimpulan per peringkat</h2></div>
++    <div class="kartu-isi">
++      <p class="kecil">Kesimpulan disusun otomatis dari skor V, kontribusi tiap kriteria (bobot × r), dan selisih skor antarperingkat, sehingga selalu sesuai dengan data periode ini.</p>
++      <ol class="kesimpulan-daftar">
++        {% for i in insight %}
++          <li class="kesimpulan-item">
++            <div class="kesimpulan-kepala"><strong>{{ i.peringkat }}. {{ i.nama }}</strong> <span class="kecil">skor V {{ i.skor|dec(4) }}</span> {{ badge_kategori(i.kategori) }}</div>
++            <p class="mb-0">{{ i.kalimat[:-1]|join(' ') }}</p>
++            <p class="mb-0"><strong>Rekomendasi:</strong> {{ i.tindakan }}</p>
++            {% if i.perhatian %}<p class="kesimpulan-perhatian mb-0"><strong>Perhatian:</strong> {{ i.perhatian|join(' ') }}</p>{% endif %}
++          </li>
++        {% endfor %}
++      </ol>
++    </div>
++  </section>
++
++  {# ---------- 7. Simulasi ---------- #}
+   <section class="kartu laporan-bagian">
+-    <div class="kartu-kepala"><h2><span class="langkah-no">6</span>Simulasi bobot</h2>
++    <div class="kartu-kepala"><h2><span class="langkah-no">7</span>Simulasi bobot</h2>
+       {% if not sim %}<a class="btn btn-sekunder btn-s tanpa-cetak" href="{{ url_for('perangkingan') }}#simulasi">{{ ikon("sliders", 16) }}Atur simulasi</a>{% endif %}</div>
+     <div class="kartu-isi">
+       {% if sim %}
+@@ -183,7 +205,7 @@
+ 
+   {# ---------- 7. Catatan metode ---------- #}
+   <section class="kartu laporan-bagian">
+-    <div class="kartu-kepala"><h2><span class="langkah-no">7</span>Catatan metode</h2></div>
++    <div class="kartu-kepala"><h2><span class="langkah-no">8</span>Catatan metode</h2></div>
+     <div class="kartu-isi">
+       <ul class="rapi mb-0">
+         <li>Bobot kriteria dihitung dengan AHP dari perbandingan berpasangan skala Saaty; bobot dipakai bila CR ≤ {{ ahp.cr_limit|dec(1) }}.</li>
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/tests/test_app.py /home/claude/w/apotek_nurani_farma/tests/test_app.py
+--- /home/claude/f1/apotek_nurani_farma/tests/test_app.py	2026-12-03 05:04:55.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/tests/test_app.py	2026-12-13 13:03:46.749097625 +0000
+@@ -883,5 +883,116 @@
+         self.assertEqual(len(j["baris"]), 50)
+ 
+ 
++class TestInsight(Dasar):
++    """Kesimpulan tertulis per peringkat pada Perangkingan, panel drill, Report, dan Excel."""
++
++    def setUp(self):
++        super().setUp()
++        self.login()
++
++    def test_insight_periode_di_dashboard_perangkingan_dan_report(self):
++        for url in ("/dashboard", "/perangkingan", "/report"):
++            h = self.c.get(url).get_data(as_text=True)
++            self.assertIn("Temuan penting", h, url)
++            self.assertIn("Saran tindakan", h, url)
++            self.assertIn("Utamakan pengadaan untuk 17 obat Prioritas Tinggi", h, url)
++        for url in ("/dashboard", "/perangkingan"):
++            h = self.c.get(url).get_data(as_text=True)
++            self.assertIn('id="insight-periode"', h, url)
++            self.assertIn("sistem menilai 50 obat dengan 5 kriteria", h, url)
++            self.assertIn("konsisten (CR 0,0211 dengan batas 0,1)", h, url)
++            self.assertIn("17 obat Prioritas Tinggi, 17 obat Prioritas Sedang, dan 16 obat Prioritas Rendah", h, url)
++
++    def test_insight_periode_mengikuti_periode_yang_dilihat(self):
++        self.post("/periode/tambah", {"nama": "Uji Insight Lain"})
++        with A.app.app_context():
++            baru = M.Periode.query.filter_by(nama="Uji Insight Lain").one().id
++            pertama = self.periode_pertama().id
++        try:
++            h = self.c.get(f"/dashboard?periode={pertama}").get_data(as_text=True)
++            self.assertIn("Pada Periode Dasar (Acuan), sistem menilai 50 obat", h)
++            self.assertNotIn("Uji Insight Lain, sistem menilai", h)
++        finally:
++            self.post(f"/periode/{baru}/hapus")
++
++    def test_periode_kosong_tanpa_blok_insight(self):
++        self.post("/periode/tambah", {"nama": "Uji Insight Kosong"})
++        with A.app.app_context():
++            baru = M.Periode.query.filter_by(nama="Uji Insight Kosong").one().id
++        try:
++            for url in ("/dashboard", "/report"):
++                r = self.c.get(url)
++                self.assertEqual(r.status_code, 200, url)
++                self.assertNotIn('id="insight-periode"', r.get_data(as_text=True), url)
++        finally:
++            self.post(f"/periode/{baru}/hapus")
++
++    def test_excel_memuat_bagian_insight_periode(self):
++        from io import BytesIO
++        import openpyxl
++        ws = openpyxl.load_workbook(BytesIO(self.c.get("/report/unduh").data))["Ringkasan"]
++        teks = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
++        self.assertIn("5. Insight Periode", teks)
++        self.assertIn("Temuan penting", teks)
++        self.assertIn("Saran tindakan", teks)
++        self.assertTrue(any("sistem menilai 50 obat dengan 5 kriteria" in t for t in teks))
++
++    def test_perangkingan_memuat_kesimpulan_tiap_peringkat(self):
++        h = self.c.get("/perangkingan").get_data(as_text=True)
++        self.assertIn("Kesimpulan peringkat", h)
++        self.assertEqual(h.count('class="baris-insight"'), 50)
++        self.assertEqual(h.count('class="insight-toggle"'), 50)
++        self.assertIn("Vit C LPI menempati peringkat pertama dari 50 obat dengan skor V 0,7344", h)
++        self.assertIn("Rekomendasi:", h)
++        self.assertIn('id="insight-buka"', h)
++
++    def test_pencarian_tabel_tidak_tercampur_isi_kesimpulan(self):
++        h = self.c.get("/perangkingan").get_data(as_text=True)
++        self.assertIn('data-teks="1 Vit C LPI', h)   # pencarian memakai data-teks, bukan teks kesimpulan
++
++    def test_nama_obat_html_di_kesimpulan_ter_escape(self):
++        nama = "<b>Uji</b> Insight"
++        self.post("/data-obat/tambah", {"nama": nama, "satuan": "dus", "harga_beli": "10000",
++                                        "order_bulan": "5", "keluar_bulan": "4", "sumber": "tambahan"})
++        with A.app.app_context():
++            oid = M.Obat.query.filter_by(nama=nama).one().id
++        try:
++            h = self.c.get("/perangkingan").get_data(as_text=True)
++            self.assertNotIn(nama, h)
++            self.assertIn("&lt;b&gt;Uji&lt;/b&gt; Insight", h)
++        finally:
++            self.post(f"/data-obat/{oid}/hapus")
++
++    def test_drill_obat_menyertakan_insight(self):
++        with A.app.app_context():
++            oid = M.obat_periode(self.periode_pertama().id)[0].id
++        j = self.c.get(f"/api/dashboard/drill?jenis=obat&kunci={oid}").get_json()
++        ins = j["insight"]
++        self.assertIsNotNone(ins)
++        self.assertEqual(ins["peringkat"], j["skor"]["peringkat"])
++        self.assertAlmostEqual(ins["skor"], j["skor"]["skor"], places=9)
++        self.assertGreaterEqual(len(ins["kalimat"]), 4)
++        self.assertEqual(ins["tindakan"], j["skor"]["rekomendasi"])
++
++    def test_report_memuat_bagian_kesimpulan(self):
++        h = self.c.get("/report").get_data(as_text=True)
++        self.assertIn("Kesimpulan per peringkat", h)
++        self.assertEqual(h.count('class="kesimpulan-item"'), 50)
++        self.assertIn("Catatan metode", h)
++
++    def test_excel_memuat_kolom_kesimpulan(self):
++        from io import BytesIO
++        import openpyxl
++        r = self.c.get("/report/unduh")
++        self.assertEqual(r.status_code, 200)
++        ws = openpyxl.load_workbook(BytesIO(r.data))["Ringkasan"]
++        teks = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
++        self.assertIn("Kesimpulan peringkat", teks)
++        self.assertTrue(any("menempati peringkat pertama dari 50 obat" in t for t in teks))
++        berisi = [t for t in teks if " dari 50 obat dengan skor V " in t or " dari 50 dengan skor V " in t
++                  or "peringkat terakhir (50 dari 50)" in t]
++        self.assertGreaterEqual(len(berisi), 50)
++
++
+ if __name__ == "__main__":
+     unittest.main(verbosity=2)
+diff -ruN -x __pycache__ -x instance -x uploads -x 'PERUBAHAN_*' /home/claude/f1/apotek_nurani_farma/tests/test_spk_engine.py /home/claude/w/apotek_nurani_farma/tests/test_spk_engine.py
+--- /home/claude/f1/apotek_nurani_farma/tests/test_spk_engine.py	2026-12-02 09:54:08.000000000 +0000
++++ /home/claude/w/apotek_nurani_farma/tests/test_spk_engine.py	2026-12-13 08:02:52.005650736 +0000
+@@ -337,5 +337,201 @@
+         self.assertGreaterEqual(sim["ringkasan"]["kategori_berubah"], 1)
+ 
+ 
++# ============================================================================
++class TestInsight(Dasar):
++    """Kesimpulan tertulis per peringkat (eng.insight_peringkat)."""
++
++    def test_satu_insight_per_peringkat_terurut(self):
++        ins = eng.insight_peringkat(self.hasil)
++        self.assertEqual(len(ins), 50)
++        self.assertEqual([i["peringkat"] for i in ins], list(range(1, 51)))
++        for i, rec in zip(ins, self.hasil["ranking"]):
++            self.assertEqual((i["id"], i["nama"], i["kategori"]), (rec["id"], rec["nama"], rec["kategori"]))
++            self.assertAlmostEqual(i["skor"], rec["skor"], places=12)
++
++    def test_angka_pada_kalimat_sesuai_hasil(self):
++        ins = eng.insight_peringkat(self.hasil)
++        top = ins[0]
++        self.assertIn("menempati peringkat pertama dari 50 obat", top["kesimpulan"])
++        self.assertIn("skor V 0,7344", top["kesimpulan"])
++        self.assertIn(top["kategori"], top["kesimpulan"])
++        self.assertTrue(top["kesimpulan"].rstrip().endswith(top["tindakan"]))
++        terakhir = ins[-1]
++        self.assertIn("peringkat terakhir (50 dari 50)", terakhir["kesimpulan"])
++        self.assertIn("tertinggal", terakhir["kesimpulan"])
++        tengah = ins[24]
++        self.assertIn("peringkat 25 dari 50", tengah["kesimpulan"])
++
++    def test_penopang_adalah_kontribusi_terbesar(self):
++        ins = eng.insight_peringkat(self.hasil)
++        for i, rec in zip(ins, self.hasil["ranking"]):
++            self.assertEqual(i["pendorong"]["kode"], rec["faktor_kuat"])
++            self.assertAlmostEqual(i["pendorong"]["porsi"], rec["terbobot"][self.kodes.index(rec["faktor_kuat"])] / rec["skor"], places=12)
++            self.assertIn(f"({rec['faktor_kuat']})", i["kesimpulan"])
++            self.assertTrue(i["ringkas"].startswith("Ditopang "))
++
++    def test_penahan_adalah_kehilangan_poin_terbesar(self):
++        ins = eng.insight_peringkat(self.hasil)
++        bobot = self.hasil["saw"]["bobot"]
++        for i, rec in zip(ins, self.hasil["ranking"]):
++            rugi = [bobot[j] * (1 - rec["r"][j]) for j in range(5)]
++            j = max(range(5), key=lambda x: (rugi[x], -x))
++            if i["penahan"]:
++                self.assertEqual(i["penahan"]["kode"], self.kodes[j])
++                self.assertAlmostEqual(i["penahan"]["kehilangan"], rugi[j], places=12)
++
++    def test_tetangga_dan_selisih_skor(self):
++        ins = eng.insight_peringkat(self.hasil)
++        rk = self.hasil["ranking"]
++        i = ins[9]
++        self.assertIn(f"peringkat 9 ({rk[8]['nama']})", i["kesimpulan"])
++        self.assertIn(f"peringkat 11 ({rk[10]['nama']})", i["kesimpulan"])
++        self.assertIn(("%.4f" % (rk[8]["skor"] - rk[9]["skor"])).replace(".", ","), i["kesimpulan"])
++        self.assertIn("unggul", ins[0]["kesimpulan"])
++
++    def test_selisih_tipis_diberi_peringatan_posisi(self):
++        ins = eng.insight_peringkat(self.hasil)
++        rk = self.hasil["ranking"]
++        for idx in range(1, 49):
++            tipis = min(rk[idx - 1]["skor"] - rk[idx]["skor"], rk[idx]["skor"] - rk[idx + 1]["skor"]) < eng.AMBANG_TIPIS
++            self.assertEqual("mudah bergeser" in ins[idx]["kesimpulan"], tipis, idx + 1)
++
++    def test_perhatian_dari_data_obat(self):
++        rid = self.hasil["ranking"][0]["id"]
++        kasus = {
++            "stok": ({"sisa_stok": 0}, "stok habis atau minus"),
++            "margin": ({"untung_unit": -100}, "Keuntungan per unit negatif"),
++            "lewat": ({"kedaluwarsa_hari": -5}, "melewati masa kedaluwarsa"),
++            "dekat": ({"kedaluwarsa_hari": 60}, "Kedaluwarsa 60 hari lagi"),
++            "waspada": ({"kedaluwarsa_hari": 150}, "Kedaluwarsa dalam 150 hari"),
++        }
++        for nama, (info, frag) in kasus.items():
++            p = eng.insight_peringkat(self.hasil, {rid: info})[0]["perhatian"]
++            self.assertEqual(len(p), 1, nama)
++            self.assertIn(frag, p[0], nama)
++        aman = eng.insight_peringkat(self.hasil, {rid: {"sisa_stok": 12, "untung_unit": 500, "kedaluwarsa_hari": 400}})[0]
++        self.assertEqual(aman["perhatian"], [])
++        self.assertEqual(eng.insight_peringkat(self.hasil)[0]["perhatian"], [])
++
++    def test_tanpa_penahan_bila_semua_nilai_mendekati_terbaik(self):
++        h = copy.deepcopy(self.hasil)
++        for rec in h["ranking"]:
++            rec["r"] = [1.0] * 5
++        i = eng.insight_peringkat(h)[0]
++        self.assertIsNone(i["penahan"])
++        self.assertIn("Tidak ada kriteria yang menahan skor", i["kesimpulan"])
++        self.assertNotIn("ditahan", i["ringkas"])
++
++    def test_kalimat_penahan_untuk_kriteria_cost(self):
++        h = copy.deepcopy(self.hasil)
++        for rec in h["ranking"]:
++            rec["r"] = [1.0, 1.0, 1.0, 0.05, 1.0]      # C4 bertipe Cost, nilainya 20x terkecil
++        i = eng.insight_peringkat(h)[0]
++        self.assertEqual(i["penahan"]["kode"], "C4")
++        self.assertIn("sekitar 20 kali lebih besar dari nilai terkecil", i["kesimpulan"])
++
++    def test_gaya_bahasa_dan_tidak_mengubah_hasil(self):
++        ins = eng.insight_peringkat(self.hasil)
++        for i in ins:
++            for kal in i["kalimat"]:
++                self.assertNotIn("—", kal)
++                self.assertNotIn("?", kal)
++                self.assertTrue(kal.endswith("."), kal)
++        # tearDown memastikan 'hasil' tidak berubah
++
++
++# ============================================================================
++class TestInsightPeriode(Dasar):
++    """Ringkasan insight tingkat periode (eng.insight_periode)."""
++
++    def _info(self):
++        nama = {r["nama"]: r["id"] for r in self.hasil["ranking"]}
++        info = {r["id"]: {"sisa_stok": 12, "untung_unit": 500, "kedaluwarsa_hari": 800} for r in self.hasil["ranking"]}
++        info[nama["Glucosamin"]]["sisa_stok"] = 0
++        info[nama["Acitral syr"]]["sisa_stok"] = -3
++        info[nama["Proris Syr"]]["kedaluwarsa_hari"] = 100
++        info[nama["Oxycan"]]["kedaluwarsa_hari"] = -10
++        info[nama["Betadine Cream"]]["untung_unit"] = -50
++        return info
++
++    def test_angka_sesuai_hasil_perhitungan(self):
++        d = eng.insight_periode(self.hasil, None, "Periode Uji")
++        teks = " ".join(d["paragraf"])
++        self.assertIn("Pada Periode Uji, sistem menilai 50 obat dengan 5 kriteria", teks)
++        self.assertIn("konsisten (CR 0,0211 dengan batas 0,1)", teks)
++        self.assertIn("Estimasi Laba/Tahun (C2) dengan bobot 43,29%", teks)
++        self.assertIn("disusul Tingkat Penjualan (C1) sebesar 25,48%", teks)
++        self.assertIn("Keduanya bersama-sama memegang 68,77% dari total bobot", teks)
++        rk = self.hasil["ranking"]
++        self.assertIn(f"{rk[0]['nama']} (0,7344)", teks)
++        self.assertIn(f"Prioritas terendah ada pada {rk[-1]['nama']} dengan skor 0,0961", teks)
++        self.assertIn("17 obat Prioritas Tinggi, 17 obat Prioritas Sedang, dan 16 obat Prioritas Rendah", teks)
++        st = d["statistik"]
++        self.assertEqual(sum(st["kategori"].values()), 50)
++        self.assertAlmostEqual(st["skor_rata2"], sum(r["skor"] for r in rk) / 50, places=12)
++        self.assertEqual((st["jumlah_obat"], st["jumlah_kriteria"]), (50, 5))
++
++    def test_temuan_dari_data_obat(self):
++        d = eng.insight_periode(self.hasil, self._info(), "Periode Uji")
++        semua = " ".join(t["teks"] for t in d["temuan"])
++        self.assertIn("2 obat berstok habis atau minus (Glucosamin dan Acitral syr)", semua)
++        self.assertIn("perlu segera direstock", semua)
++        self.assertIn("2 obat sudah atau hampir kedaluwarsa", semua)
++        self.assertIn("1 di antaranya sudah lewat masa kedaluwarsa".replace("1 di antaranya", "Sebanyak 1 di antaranya"), semua)
++        self.assertIn("1 obat memiliki keuntungan per unit negatif (Betadine Cream)", semua)
++        self.assertEqual({t["jenis"] for t in d["temuan"] if "stok" in t["teks"]}, {"waspada"})
++        self.assertTrue(any("Restock" in s or "restock" in s for s in d["saran"]))
++        self.assertTrue(any("kedaluwarsa" in s for s in d["saran"]))
++
++    def test_tanpa_info_tidak_ada_temuan_operasional(self):
++        d = eng.insight_periode(self.hasil)
++        self.assertFalse(any(("stok" in t["teks"] or "kedaluwarsa" in t["teks"]) and "obat" in t["teks"] and t["jenis"] == "waspada" for t in d["temuan"]))
++        aman = eng.insight_periode(self.hasil, {r["id"]: {"sisa_stok": 10, "untung_unit": 1, "kedaluwarsa_hari": 900} for r in self.hasil["ranking"]})
++        self.assertTrue(any(t["jenis"] == "ok" for t in aman["temuan"]))
++
++    def test_kelompok_tinggi_dan_rendah(self):
++        d = eng.insight_periode(self.hasil)
++        semua = " ".join(t["teks"] for t in d["temuan"])
++        tinggi = [r for r in self.hasil["ranking"] if r["kategori"] == "Prioritas Tinggi"]
++        from collections import Counter
++        kode, c = Counter(r["faktor_kuat"] for r in tinggi).most_common(1)[0]
++        self.assertIn(f"({kode}) paling sering menjadi faktor terkuat ({c} dari 17 obat)", semua)
++        self.assertIn("Pada kelompok Prioritas Rendah, penyebab utamanya adalah nilai", semua)
++
++    def test_penilaian_tidak_konsisten(self):
++        h = copy.deepcopy(self.hasil)
++        h["ahp"]["konsisten"] = False
++        h["ahp"]["cr"] = 0.2345
++        d = eng.insight_periode(h)
++        self.assertIn("tidak konsisten (CR 0,2345", d["paragraf"][0])
++        self.assertIn("sebaiknya direvisi", d["paragraf"][0])
++        self.assertTrue(d["saran"][0].startswith("Revisi nilai perbandingan"))
++
++    def test_selisih_tipis_banyak_dan_sedikit(self):
++        h = copy.deepcopy(self.hasil)                     # skor sama semua -> semua tipis
++        for r in h["ranking"]: r["skor"] = 0.5
++        banyak = " ".join(t["teks"] for t in eng.insight_periode(h)["temuan"])
++        self.assertIn("Skor 50 dari 50 obat berselisih kurang dari 0,0050", banyak)
++        self.assertIn("jangan dibaca sebagai perbedaan prioritas yang tegas", banyak)
++        h2 = copy.deepcopy(self.hasil)                    # hanya dua obat berdekatan
++        for i, r in enumerate(h2["ranking"]): r["skor"] = 1.0 - i * 0.02
++        h2["ranking"][1]["skor"] = h2["ranking"][0]["skor"] - 0.001
++        sedikit = " ".join(t["teks"] for t in eng.insight_periode(h2)["temuan"])
++        self.assertIn("2 obat memiliki selisih skor kurang dari 0,0050", sedikit)
++
++    def test_hanya_satu_obat(self):
++        h = copy.deepcopy(self.hasil); h["ranking"] = h["ranking"][:1]
++        d = eng.insight_periode(h)
++        self.assertIn("Satu-satunya obat yang dinilai adalah", " ".join(d["paragraf"]))
++
++    def test_gaya_bahasa_dan_tidak_mengubah_hasil(self):
++        d = eng.insight_periode(self.hasil, self._info(), "Periode Uji")
++        for kal in d["paragraf"] + [t["teks"] for t in d["temuan"]] + d["saran"]:
++            self.assertNotIn("—", kal)
++            self.assertNotIn("?", kal)
++            self.assertNotIn(";", kal)
++            self.assertTrue(kal.endswith("."), kal)
++
++
+ if __name__ == "__main__":
+     unittest.main(verbosity=2)

@@ -1,0 +1,353 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import badge_kategori, badge_status, num %}
+
+{% block aksi %}
+  <form method="get" action="{{ url_for('dashboard') }}" class="pilih-periode diam" aria-label="Lihat periode lain">
+    <label for="lihat-periode" title="Lihat periode lain tanpa mengubah periode aktif">{{ ikon("calendar", 16) }}<span>Lihat</span></label>
+    <select id="lihat-periode" name="periode" data-kirim-otomatis>
+      {% for pr in daftar_periode %}
+        <option value="{{ pr.id }}"{{ ' selected' if pr.id == periode_lihat.id }}>{{ pr.nama }}{{ ' (aktif)' if pr.id == periode_aktif.id }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button class="btn btn-s" type="submit">Lihat</button></noscript>
+  </form>
+  {% if hasil %}<a class="btn btn-sekunder" href="#whatif">{{ ikon("sliders", 18) }}Simulasi What-If</a>{% endif %}
+  <a class="btn btn-sekunder" href="{{ url_for('data_obat') }}">{{ ikon("pill", 18) }}Data obat</a>
+  <a class="btn" href="{{ url_for('perangkingan') }}">{{ ikon("trophy", 18) }}Lihat peringkat</a>
+{% endblock %}
+
+{% block content %}
+{% if lihat_lain %}
+  <div class="catatan mb-2" role="status">
+    Anda sedang <strong>melihat</strong> periode <strong>{{ periode_lihat.nama }}</strong> (hanya-lihat). Periode aktif tetap
+    <strong>{{ periode_aktif.nama }}</strong>. <a href="{{ url_for('dashboard') }}">Kembali ke periode aktif</a>
+  </div>
+{% endif %}
+{% if galat %}
+  <div class="catatan warn mb-2" role="status">
+    <strong>Perhitungan belum dapat ditampilkan.</strong> {{ galat }}
+  </div>
+{% endif %}
+
+{# ---------- Ringkasan angka ---------- #}
+<div class="grid grid-4">
+  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="obat" aria-haspopup="dialog" aria-label="Telusuri jumlah obat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("pill", 22) }}</span><span class="stat-label">Jumlah obat</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+    <div>
+      <div class="stat-nilai">{{ stat.jumlah_obat|angka }}</div>
+      <div class="stat-rinci">
+        {% for k, lbl in SUMBER_LABEL.items() if stat.per_sumber[k] %}
+          <span>{{ lbl|replace('Data ', '')|replace(' (Acuan)', '') }} {{ stat.per_sumber[k]|angka }}</span>
+        {% else %}
+          <span>Belum ada data obat</span>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="omset" aria-haspopup="dialog" aria-label="Telusuri estimasi omset per tahun">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("bar", 22) }}</span><span class="stat-label">Estimasi omset/tahun</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+    <div>
+      <div class="stat-nilai">{{ stat.omset_tahun|rp }}</div>
+      <div class="stat-ket">Keluar/tahun × harga jual</div>
+    </div>
+  </div>
+  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="laba" aria-haspopup="dialog" aria-label="Telusuri estimasi laba per tahun">
+    <div class="stat-atas"><span class="stat-ikon ok">{{ ikon("trophy", 22) }}</span><span class="stat-label">Estimasi laba/tahun</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+    <div>
+      <div class="stat-nilai">{{ stat.laba_tahun|rp }}</div>
+      <div class="stat-ket">Untung/unit × keluar/tahun</div>
+    </div>
+  </div>
+  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="stok" aria-haspopup="dialog" aria-label="Telusuri obat dengan stok habis atau minus">
+    <div class="stat-atas"><span class="stat-ikon {{ 'warn' if stat.stok_menipis else 'ok' }}">{{ ikon("alert" if stat.stok_menipis else "check", 22) }}</span><span class="stat-label">Stok habis / minus</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+    <div>
+      <div class="stat-nilai">{{ stat.stok_menipis|angka }}</div>
+      <div class="stat-ket">{{ 'Obat dengan sisa stok ≤ 0' if stat.stok_menipis else 'Semua obat masih bersisa' }}</div>
+    </div>
+  </div>
+</div>
+
+{# ---------- Insight periode ---------- #}
+{% if insight_ringkas %}
+<section class="kartu mt-3 insight-periode" id="insight-periode" aria-labelledby="ip-judul">
+  <div class="kartu-kepala"><div><h2 id="ip-judul">{{ insight_ringkas.judul }}</h2><p>Ringkasan tertulis dari hasil perhitungan AHP dan SAW pada periode ini.</p></div></div>
+  <div class="kartu-isi">{% set ip = insight_ringkas %}{% include "partials/insight_periode.html" %}</div>
+</section>
+{% endif %}
+
+{% if hasil %}
+  {# ---------- Grafik ---------- #}
+  {% set lb = [] %}{% set bw = [] %}
+  {% for k in hasil.kriteria %}
+    {% set _ = lb.append(k.kode ~ ' ' ~ k.nama.split(' (')[0]) %}
+    {% set _ = bw.append(hasil.ahp.bobot[loop.index0] * 100) %}
+  {% endfor %}
+  <div class="grid grid-2">
+    <section class="kartu">
+      <div class="kartu-kepala">
+        <div>
+          <h2>Bobot kriteria (AHP)</h2>
+          <p>Persentase pengaruh tiap kriteria pada skor. Klik batang untuk menelusuri.</p>
+        </div>
+        {% if cr_info %}
+          <a class="pill {{ 'pill-ok' if cr_info.konsisten else 'pill-bad' }}" href="{{ url_for('perhitungan_ahp') }}" style="text-decoration:none">{{ cr_info.label }} · CR {{ cr_info.cr|dec(4) }}</a>
+        {% endif %}
+      </div>
+      <div class="kartu-isi">
+        <div class="grafik" data-grafik="batang"
+             data-json='{{ {"label": lb, "nilai": bw, "kunci": hasil.kodes}|tojson }}'
+             data-opsi='{{ {"desimal": 2, "lebar": 470, "tinggiBaris": 38, "kiri": 190, "potong": 28, "judul": "Bobot kriteria dalam persen", "klik": "kriteria"}|tojson }}'></div>
+      </div>
+    </section>
+
+    <section class="kartu">
+      <div class="kartu-kepala">
+        <div>
+          <h2>10 obat prioritas teratas</h2>
+          <p>Skor preferensi SAW (V), makin tinggi makin diutamakan. Klik batang untuk melihat rincian obat.</p>
+        </div>
+      </div>
+      <div class="kartu-isi">
+        <div class="grafik" data-grafik="batang"
+             data-json='{{ chart.top|tojson }}'
+             data-opsi='{{ {"desimal": 4, "lebar": 470, "kiri": 142, "potong": 19, "judul": "Skor preferensi 10 obat teratas", "klik": "obat"}|tojson }}'></div>
+      </div>
+    </section>
+  </div>
+
+  {# ---------- Peringkat atas & bawah ---------- #}
+  <div class="grid grid-2">
+    {% for judul, sub, daftar in [
+        ("Prioritas pengadaan teratas", "Utamakan restock obat berikut.", evaluasi.atas),
+        ("Prioritas terendah", "Tunda atau kurangi pengadaan; evaluasi perputaran stok.", evaluasi.bawah)] %}
+    <section class="kartu">
+      <div class="kartu-kepala"><div><h2>{{ judul }}</h2><p>{{ sub }} Klik baris untuk rincian.</p></div></div>
+      <div class="tabel-bungkus">
+        <table class="tabel-padat">
+          <thead><tr><th class="tengah">#</th><th>Nama obat</th><th class="angka">Skor V</th><th>Kategori</th><th class="tengah" title="Kriteria dengan kontribusi terbesar / terkecil">Kuat / lemah</th></tr></thead>
+          <tbody>
+            {% for r in daftar %}
+              <tr class="klik" tabindex="0" data-drill="obat" data-kunci="{{ r.id }}" aria-haspopup="dialog" aria-label="Telusuri {{ r.nama }}">
+                <td class="tengah"><strong>{{ r.peringkat }}</strong></td>
+                <td>{{ r.nama }}{% if r.satuan %}<span class="sub">{{ r.satuan }}</span>{% endif %}</td>
+                <td class="angka">{{ r.skor|dec(4) }}</td>
+                <td>{{ badge_kategori(r.kategori) }}</td>
+                <td class="tengah nowrap"><span class="badge badge-ok klik-lencana" role="button" tabindex="0" data-drill="kriteria" data-kunci="{{ r.faktor_kuat }}" title="Telusuri kriteria {{ r.faktor_kuat }}">{{ r.faktor_kuat }}</span> <span class="badge badge-warn klik-lencana" role="button" tabindex="0" data-drill="kriteria" data-kunci="{{ r.faktor_lemah }}" title="Telusuri kriteria {{ r.faktor_lemah }}">{{ r.faktor_lemah }}</span></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+
+  {# ---------- What-If Analysis ---------- #}
+  <section class="kartu mt-3" id="whatif" aria-labelledby="whatif-judul"
+           data-periode="{{ periode_lihat.id }}" data-url="{{ url_for('api_dashboard_whatif') }}"
+           data-url-perangkingan="{{ url_for('perangkingan') }}" data-url-report="{{ url_for('report') }}">
+    <div class="kartu-kepala">
+      <div>
+        <h2 id="whatif-judul">Simulasi What-If</h2>
+        <p>Uji perubahan bobot kriteria dan nilai obat, lalu bandingkan peringkat sebelum dan sesudah simulasi.</p>
+      </div>
+      <span class="pill pill-abu tanpa-titik" id="wi-status" role="status" aria-live="polite">Belum ada perubahan</span>
+    </div>
+
+    <div class="kartu-isi">
+      <div class="catatan mb-2">
+        {{ ikon("shield", 16) }} <strong>Hanya simulasi.</strong> Hasil di sini bersifat sementara dan <strong>tidak mengubah</strong>
+        data obat, bobot AHP, maupun peringkat aktual. Memuat ulang halaman menghapus skenario.
+      </div>
+      <noscript><div class="catatan warn mb-2">Simulasi What-If memerlukan JavaScript.</div></noscript>
+
+      <h3 class="wi-judul">1. Bobot kriteria</h3>
+      <div class="wi-preset" role="group" aria-label="Skenario cepat">
+        {% for ps in analisis.preset %}
+          <button type="button" class="btn btn-s btn-sekunder" data-wi-preset="{{ ps.kunci }}"
+                  aria-pressed="false"{% if not ps.tersedia %} disabled title="{{ ps.alasan }}"{% else %} title="{{ ps.deskripsi }}"{% endif %}>{{ ps.tombol }}</button>
+        {% endfor %}
+        <span class="kecil" id="wi-preset-ket" aria-live="polite"></span>
+      </div>
+
+      <div class="wi-bobot">
+        {% for k in analisis.kriteria %}
+          <div class="wi-baris" data-wi-baris="{{ k.kode }}">
+            <label class="wi-kepala" for="wi-n-{{ k.kode }}" title="{{ k.nama }}">
+              <strong>{{ k.kode }}</strong>
+              <span class="wi-nama">{{ k.nama.split(' (')[0] }}</span>
+              <span class="badge {{ 'badge-ok' if k.tipe == 'Benefit' else 'badge-warn' }}">{{ k.tipe }}</span>
+            </label>
+            <div class="wi-kontrol">
+              <input type="range" min="0" max="100" step="0.5" value="{{ k.bobot_persen|round(1) }}"
+                     id="wi-r-{{ k.kode }}" data-wi-r="{{ k.kode }}" aria-label="Bobot {{ k.kode }}, slider">
+              <div class="sim-isian">
+                <input type="text" inputmode="decimal" id="wi-n-{{ k.kode }}" value="{{ num(k.bobot_persen|round(2)) }}"
+                       data-wi-n="{{ k.kode }}" aria-describedby="wi-i-{{ k.kode }}">
+                <span class="sim-persen">%</span>
+              </div>
+            </div>
+            <div class="wi-kaki" id="wi-i-{{ k.kode }}">
+              <span>Aktual {{ k.bobot_persen|dec(2) }}%</span>
+              <span class="wi-delta" data-wi-pakai="{{ k.kode }}"></span>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+
+      <div class="wi-total">
+        <label class="cek"><input type="checkbox" id="wi-norm" checked> Normalisasi otomatis (total bobot dijadikan 100%)</label>
+        <span class="pill pill-ok" id="wi-total" role="status" aria-live="polite">Total bobot 100%</span>
+        <button type="button" class="btn btn-s btn-sekunder hidden" id="wi-normalkan">Normalkan sekarang</button>
+      </div>
+
+      <h3 class="wi-judul">2. Ubah nilai obat <span class="kecil">(opsional)</span></h3>
+      <p class="kecil">Ubah nilai kriteria obat tertentu, misalnya harga beli turun 10%. Nilai kriteria diubah langsung (atribut
+        turunan lain tidak ikut berubah) dan normalisasi SAW dihitung ulang. Maksimal {{ analisis.maks_ubah }} perubahan.</p>
+      <div class="wi-form-ubah">
+        <div class="medan">
+          <label for="wi-obat">Obat</label>
+          <input type="search" id="wi-obat" list="wi-daftar-obat" placeholder="Ketik atau pilih nama obat…" autocomplete="off">
+          <datalist id="wi-daftar-obat"></datalist>
+        </div>
+        <div class="medan">
+          <label for="wi-kriteria">Kriteria</label>
+          <select id="wi-kriteria">
+            {% for k in analisis.kriteria %}<option value="{{ k.kode }}" title="{{ k.nama }}">{{ k.kode }} · {{ k.nama.split(' (')[0] }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="medan">
+          <label for="wi-mode">Jenis perubahan</label>
+          <select id="wi-mode"><option value="persen">Ubah dalam %</option><option value="nilai">Nilai baru</option></select>
+        </div>
+        <div class="medan">
+          <label for="wi-nilai" id="wi-nilai-label">Perubahan (%)</label>
+          <input type="text" inputmode="decimal" id="wi-nilai" placeholder="mis. -10 atau 25" aria-describedby="wi-nilai-bantu">
+          <small id="wi-nilai-bantu"></small>
+        </div>
+        <div class="medan wi-tambah">
+          <button type="button" class="btn btn-sekunder" id="wi-tambah">{{ ikon("plus", 18) }}Tambah</button>
+        </div>
+      </div>
+      <p class="kecil wi-pesan" id="wi-ubah-pesan" role="alert"></p>
+      <ul class="wi-chip-daftar" id="wi-ubah-daftar" aria-label="Perubahan nilai dalam skenario"></ul>
+    </div>
+
+    <div class="wi-hasil" id="wi-hasil" aria-busy="false">
+      <div class="wi-ringkas" id="wi-ringkas" aria-live="polite"></div>
+      <div class="toolbar">
+        <div class="input-ikon">{{ ikon("search", 18) }}<input type="search" id="wi-cari" placeholder="Cari nama obat…" aria-label="Cari nama obat pada hasil simulasi"></div>
+        <select id="wi-urut" aria-label="Urutkan hasil">
+          <option value="baru">Urut peringkat simulasi</option>
+          <option value="dasar">Urut peringkat aktual</option>
+          <option value="ubah">Perubahan peringkat terbesar</option>
+          <option value="skor">Selisih skor terbesar</option>
+        </select>
+        <label class="cek"><input type="checkbox" id="wi-berubah"> Hanya yang berubah</label>
+        <span class="kecil" id="wi-hitung" aria-live="polite"></span>
+      </div>
+      <div class="tabel-bungkus tabel-gulir">
+        <table class="tabel-padat" id="wi-tabel">
+          <thead>
+            <tr>
+              <th>Nama obat</th>
+              <th class="tengah" title="Peringkat pada kondisi aktual">Peringkat aktual</th>
+              <th class="angka" title="Skor V pada kondisi aktual">Skor aktual</th>
+              <th class="tengah sim-awal" title="Peringkat setelah simulasi">Peringkat simulasi</th>
+              <th class="angka" title="Skor V setelah simulasi">Skor simulasi</th>
+              <th class="tengah">Perubahan</th>
+              <th class="angka" title="Skor simulasi dikurangi skor aktual">Δ Skor</th>
+              <th>Kategori</th>
+            </tr>
+          </thead>
+          <tbody id="wi-isi"><tr><td colspan="8" class="tengah muted" style="padding:22px">Menyiapkan simulasi…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="wi-aksi">
+      <span class="kecil wi-aksi-ket">Skenario tidak disimpan. Ke halaman lain, hanya bobot yang ikut dibawa.</span>
+      <button type="button" class="btn btn-sekunder" id="wi-reset">{{ ikon("refresh", 18) }}Reset skenario</button>
+      <a class="btn btn-sekunder" id="wi-ke-peringkat" href="{{ url_for('perangkingan') }}#simulasi">{{ ikon("trophy", 18) }}Ke Perangkingan</a>
+      <a class="btn btn-sekunder" id="wi-ke-report" href="{{ url_for('report') }}">{{ ikon("file", 18) }}Ke Report</a>
+    </div>
+  </section>
+{% else %}
+  <section class="kartu mt-3">
+    <div class="kosong">
+      {{ ikon("calculator", 40) }}
+      <h3>Belum ada hasil perhitungan</h3>
+      <p>Periode <strong>{{ periode_lihat.nama }}</strong> memerlukan data obat, kriteria, dan penilaian AHP yang lengkap.</p>
+      <a class="btn" href="{{ url_for('data_obat') }}">{{ ikon("upload", 18) }}Ke data obat</a>
+    </div>
+  </section>
+{% endif %}
+
+{# ---------- Kategori, kedaluwarsa, riwayat ---------- #}
+<div class="grid grid-3">
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>Sebaran prioritas</h2><p>Dibagi tiga kelompok sama besar.</p></div></div>
+    <div class="kartu-isi">
+      {% if evaluasi %}
+        <div class="proporsi">
+          {% for nama, n in evaluasi.per_kategori.items() %}
+            {% set kelas = 't' if nama == 'Prioritas Tinggi' else ('r' if nama == 'Prioritas Rendah' else 's') %}
+            <div class="proporsi-item {{ kelas }} klik" role="button" tabindex="0" data-drill="kategori" data-kunci="{{ nama }}" aria-haspopup="dialog" aria-label="Telusuri {{ nama }}">
+              <div class="proporsi-atas"><span>{{ nama }}</span><strong>{{ n|angka }} obat</strong></div>
+              <div class="proporsi-bar" role="img" aria-label="{{ nama }}: {{ n }} dari {{ evaluasi.jumlah }}"><i style="width: {{ ((n / evaluasi.jumlah * 100) if evaluasi.jumlah else 0)|round(1) }}%"></i></div>
+            </div>
+          {% endfor %}
+        </div>
+        <p class="kecil mt-2 mb-0">Klik kelompok untuk menelusuri obatnya. Skor tertinggi {{ evaluasi.skor_maks|dec(4) }} · terendah {{ evaluasi.skor_min|dec(4) }} · rata-rata {{ evaluasi.skor_rata2|dec(4) }}.</p>
+      {% else %}
+        <p class="muted mb-0">Muncul setelah perhitungan berhasil dijalankan.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>Mendekati kedaluwarsa</h2><p>Dalam 180 hari ke depan atau sudah lewat.</p></div></div>
+    <ul class="daftar">
+      {% for o in kedaluwarsa %}
+        <li>
+          <div class="teks"><strong>{{ o.nama }}</strong><span class="kecil">Exp {{ o.tgl }}</span></div>
+          {% if o.lewat %}
+            <span class="badge badge-bad nowrap">Lewat {{ (-o.sisa_hari)|angka }} hari</span>
+          {% else %}
+            <span class="badge {{ 'badge-warn' if o.sisa_hari <= 90 else '' }} nowrap">{{ o.sisa_hari|angka }} hari lagi</span>
+          {% endif %}
+        </li>
+      {% else %}
+        <li class="kosong-kecil">Tidak ada obat yang mendekati kedaluwarsa.</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>Unggahan terakhir</h2><p>Riwayat impor data Excel.</p></div></div>
+    <ul class="daftar">
+      {% for rw in riwayat %}
+        <li>
+          <div class="teks">
+            <strong>{{ rw.nama_file }}</strong>
+            <span class="kecil">{{ SUMBER_LABEL.get(rw.mode, rw.mode) }} · {{ rw.diunggah_pada|tgl }}</span>
+          </div>
+          {{ badge_status(rw.status) }}
+        </li>
+      {% else %}
+        <li class="kosong-kecil">Belum ada unggahan.</li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+
+{# ---------- Panel Drill Down & data awal skrip ---------- #}
+{% include "partials/drawer_drill.html" %}
+{% if analisis %}<script type="application/json" id="data-analisis">{{ analisis|tojson }}</script>{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dashboard_drill.js') }}" defer></script>
+{% if hasil %}<script src="{{ url_for('static', filename='js/dashboard_whatif.js') }}" defer></script>{% endif %}
+{% endblock %}

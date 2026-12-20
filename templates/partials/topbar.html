@@ -1,0 +1,38 @@
+{% from "partials/ikon.html" import ikon %}
+<header class="topbar">
+  <div class="topbar-kiri">
+    <button type="button" class="btn btn-bersih btn-ikon btn-menu" data-menu-buka aria-controls="sidebar" aria-expanded="false" aria-label="Buka menu">{{ ikon("menu", 22) }}</button>
+    {% if halaman and halaman.crumbs %}
+    <nav aria-label="Jejak halaman">
+      <ol class="crumbs">
+        {% for nama, tautan in halaman.crumbs %}
+          <li>{% if tautan %}<a href="{{ tautan }}">{{ nama }}</a>{% else %}<span aria-current="page">{{ nama }}</span>{% endif %}</li>
+        {% endfor %}
+      </ol>
+    </nav>
+    {% endif %}
+  </div>
+
+  <div class="topbar-kanan">
+    {% if cr_info %}
+      <span class="pill {{ 'pill-ok' if cr_info.konsisten else 'pill-bad' }}"
+            title="Consistency Ratio {{ cr_info.cr|dec(4) }} (batas {{ CR_LIMIT|dec(1) }})">
+        {{ cr_info.label }} · CR {{ cr_info.cr|dec(4) }}
+      </span>
+    {% endif %}
+
+    {% if periode_aktif %}
+    <form class="pilih-periode" method="post" action="{{ url_for('periode_pilih') }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+      <label for="pilih-periode">{{ ikon("calendar", 16) }}<span>Periode</span></label>
+      <select id="pilih-periode" name="periode_id" data-kirim-otomatis>
+        {% for p in daftar_periode %}
+          <option value="{{ p.id }}"{{ ' selected' if p.id == periode_aktif.id }}>{{ p.nama }}</option>
+        {% endfor %}
+      </select>
+      <noscript><button class="btn btn-s" type="submit">Pilih</button></noscript>
+    </form>
+    {% endif %}
+  </div>
+</header>

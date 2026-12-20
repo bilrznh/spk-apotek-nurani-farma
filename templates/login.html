@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% block title %}Masuk · {{ nama_apotek }}{% endblock %}
+
+{% block polos %}
+<div class="login">
+  <section class="login-sisi" aria-label="Tentang aplikasi">
+    <div>
+      <div class="login-logo"><img src="{{ url_for('static', filename='img/logo-apotek.png') }}" alt="Logo {{ nama_apotek }}" width="50" height="57"></div>
+    </div>
+    <div>
+      <h1>Pengadaan obat yang lebih terukur</h1>
+      <p>Bobot kriteria dihitung dengan AHP, lalu setiap obat diberi skor dan peringkat dengan SAW dari data stok apotek.</p>
+    </div>
+    <div class="login-fakta">
+      <span>{{ ikon("shield", 18) }}Penilaian kriteria diuji konsistensinya (CR)</span>
+      <span>{{ ikon("trophy", 18) }}Peringkat prioritas langsung dari data stok</span>
+    </div>
+  </section>
+
+  <section class="login-form">
+    <h2>Masuk ke {{ nama_apotek }}</h2>
+    <p class="muted">Gunakan akun yang diberikan Administrator.</p>
+
+    {% for kategori, teks in get_flashed_messages(with_categories=true) %}
+      <div class="flash flash-{{ 'error' if kategori == 'error' else ('success' if kategori == 'success' else 'info') }} mb-2" role="alert">
+        {{ ikon('alert' if kategori == 'error' else 'check', 20) }}
+        <div class="flash-teks">{{ teks }}</div>
+      </div>
+    {% endfor %}
+
+    <form method="post" action="{{ url_for('login') }}" autocomplete="on">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+
+      <div class="medan">
+        <label for="username">Username</label>
+        <div class="input-ikon">
+          {{ ikon("user", 18) }}
+          <input type="text" id="username" name="username" value="{{ username or '' }}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+        </div>
+      </div>
+
+      <div class="medan">
+        <label for="password">Password</label>
+        <div class="input-ikon">
+          {{ ikon("lock", 18) }}
+          <input type="password" id="password" name="password" autocomplete="current-password" required>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-blok mt-1">Masuk</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

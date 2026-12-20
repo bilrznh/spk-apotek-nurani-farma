@@ -1,0 +1,18 @@
+{% from "partials/ikon.html" import ikon %}
+{# Satu dialog dipakai semua aksi. Tandai form/tombol dengan data-konfirmasi="pesan".
+   Opsional: data-konfirmasi-judul, data-konfirmasi-tombol, data-konfirmasi-bahaya="1". #}
+<dialog id="dlg-konfirmasi" aria-labelledby="dlg-konfirmasi-judul">
+  <form method="dialog">
+    <div class="dialog-kepala">
+      <div class="dialog-judul">
+        <span class="dialog-ikon" id="dlg-konfirmasi-ikon">{{ ikon("alert", 22) }}</span>
+        <h2 id="dlg-konfirmasi-judul">Konfirmasi</h2>
+      </div>
+    </div>
+    <div class="dialog-isi"><p id="dlg-konfirmasi-pesan" class="mb-0"></p></div>
+    <div class="dialog-aksi">
+      <button type="submit" value="batal" class="btn btn-sekunder">Batal</button>
+      <button type="submit" value="ya" class="btn" id="dlg-konfirmasi-ya">Lanjutkan</button>
+    </div>
+  </form>
+</dialog>

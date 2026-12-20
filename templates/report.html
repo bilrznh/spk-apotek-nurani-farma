@@ -1,0 +1,225 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import kosong_hasil, badge_kategori %}
+
+{% block aksi %}
+  {% if hasil %}
+    {% set wq = {} %}
+    {% for k, v in request.args.items() if k.startswith('w_') %}{% set _ = wq.update({k: v}) %}{% endfor %}
+    <a class="btn btn-sekunder" href="{{ url_for('report_unduh', **wq) }}">{{ ikon("download", 18) }}Unduh Excel</a>
+    <button type="button" class="btn" data-cetak>{{ ikon("print", 18) }}Cetak / simpan PDF</button>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+{% if not hasil %}
+  {{ kosong_hasil(galat, periode_aktif) }}
+{% else %}
+{% set ahp = hasil.ahp %}
+{% set kr = hasil.kriteria %}
+{% set rk = hasil.ranking %}
+
+<article class="laporan">
+  {# ---------- Kop ---------- #}
+  <header class="laporan-kop">
+    <img src="{{ url_for('static', filename='img/logo-apotek.png') }}" alt="" width="46" height="52">
+    <div>
+      <div class="laporan-instansi">{{ nama_apotek }}</div>
+      <h2>Laporan Pengadaan &amp; Evaluasi Stok Obat</h2>
+      <div class="kecil">Metode AHP (bobot kriteria) dan SAW (peringkat alternatif)</div>
+    </div>
+    <dl class="dl laporan-meta">
+      <dt>Periode</dt><dd>{{ periode.nama }}</dd>
+      {% if periode.tanggal_mulai or periode.tanggal_selesai %}
+        <dt>Rentang</dt><dd>{{ periode.tanggal_mulai|tgl('%d-%m-%Y') if periode.tanggal_mulai else '…' }} s.d. {{ periode.tanggal_selesai|tgl('%d-%m-%Y') if periode.tanggal_selesai else '…' }}</dd>
+      {% endif %}
+      <dt>Markup</dt><dd>{{ periode.markup|persen(1) }}</dd>
+      <dt>Dicetak</dt><dd>{{ dicetak|tgl }} oleh {{ user.nama_lengkap }}</dd>
+    </dl>
+  </header>
+
+  {# ---------- 1. Ringkasan ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">1</span>Ringkasan</h2></div>
+    <div class="kartu-isi">
+      <p>
+        Pada <strong>{{ periode.nama }}</strong>, sistem menilai <strong>{{ evaluasi.jumlah|angka }} obat</strong> dengan
+        <strong>{{ kr|length }} kriteria</strong> ({{ hasil.kodes|join(', ') }}). Uji konsistensi AHP menghasilkan
+        <strong>CR = {{ ahp.cr|dec(4) }}</strong>, yaitu
+        <strong>{{ 'konsisten' if ahp.konsisten else 'tidak konsisten' }}</strong> terhadap batas {{ ahp.cr_limit|dec(1) }}.
+        {% if not ahp.konsisten %}Penilaian perbandingan perlu direvisi sebelum hasil dipakai sebagai dasar keputusan.{% endif %}
+      </p>
+      <p class="mb-0">
+        Prioritas pengadaan tertinggi adalah <strong>{{ rk[0].nama }}</strong> (skor V {{ rk[0].skor|dec(4) }}),
+        diikuti <strong>{{ rk[1].nama if rk|length > 1 else '-' }}</strong>{% if rk|length > 2 %} dan <strong>{{ rk[2].nama }}</strong>{% endif %}.
+        Prioritas terendah adalah <strong>{{ rk[-1].nama }}</strong> (skor V {{ rk[-1].skor|dec(4) }}).
+        Sebaran kategori:
+        {% for nama, jml in evaluasi.per_kategori.items() %}{{ nama|lower }} {{ jml }} obat{{ ', ' if not loop.last else '.' }}{% endfor %}
+      </p>
+          {% if insight_ringkas %}
+        <h3 class="insight-sub insight-sub-laporan">Insight periode</h3>
+        {% set ip = insight_ringkas %}{% set ip_tanpa_paragraf = true %}{% include "partials/insight_periode.html" %}
+      {% endif %}
+    </div>
+  </section>
+
+  {# ---------- 2. Bobot ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">2</span>Kriteria &amp; bobot AHP</h2>
+      <span class="pill {{ 'pill-ok' if ahp.konsisten else 'pill-bad' }}">{{ 'KONSISTEN' if ahp.konsisten else 'TIDAK KONSISTEN' }} · CR {{ ahp.cr|dec(4) }}</span></div>
+    <div class="tabel-bungkus">
+      <table class="tabel-padat">
+        <thead><tr><th>Kode</th><th>Kriteria</th><th>Tipe</th><th class="angka">Bobot</th><th class="angka">Persen</th></tr></thead>
+        <tbody>
+          {% for k in kr %}
+            <tr><td><strong>{{ k.kode }}</strong></td><td>{{ k.nama }}{% if k.alasan %}<span class="sub">{{ k.alasan }}</span>{% endif %}</td>
+              <td>{{ k.tipe }}</td><td class="angka">{{ ahp.bobot[loop.index0]|dec(4) }}</td><td class="angka"><strong>{{ ahp.bobot_persen[loop.index0]|dec(2) }}%</strong></td></tr>
+          {% endfor %}
+        </tbody>
+        <tfoot><tr><td colspan="3">λ maks {{ ahp.lambda_max|dec(4) }} · CI {{ ahp.ci|dec(4) }} · RI {{ ahp.ri|dec(2) }}</td><td class="angka">{{ ahp.total_bobot|dec(4) }}</td><td class="angka">{{ (ahp.total_bobot * 100)|dec(2) }}%</td></tr></tfoot>
+      </table>
+    </div>
+    <div class="tabel-bungkus laporan-lanjut">
+      <table class="tabel-padat">
+        <thead><tr><th>Pasangan</th><th class="tengah">Nilai</th><th>Interpretasi &amp; alasan</th></tr></thead>
+        <tbody>
+          {% for ps in ahp.pasangan %}
+            <tr><td class="nowrap"><strong>{{ ps.a }} vs {{ ps.b }}</strong></td><td class="tengah">{{ ps.pecahan }}</td>
+              <td>{{ ps.interpretasi }}{% set al = alasan.get((ps.a, ps.b)) %}{% if al %}<span class="sub">{{ al }}</span>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {# ---------- 3. Teratas & terbawah ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">3</span>Prioritas teratas &amp; terendah</h2></div>
+    <div class="grid grid-2" style="gap:0">
+      {% for judul, daftar in [("10 prioritas teratas", evaluasi.atas), ("10 prioritas terendah", evaluasi.bawah)] %}
+        <div class="tabel-bungkus">
+          <h3 class="sub-judul-tabel">{{ judul }}</h3>
+          <table class="tabel-padat">
+            <thead><tr><th class="tengah">#</th><th>Nama obat</th><th class="angka">Skor V</th><th>Kategori</th></tr></thead>
+            <tbody>
+              {% for r in daftar %}<tr><td class="tengah"><strong>{{ r.peringkat }}</strong></td><td>{{ r.nama }}</td><td class="angka">{{ r.skor|dec(4) }}</td><td>{{ badge_kategori(r.kategori) }}</td></tr>{% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  {# ---------- 4. Rekomendasi per kategori ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">4</span>Rekomendasi pengadaan</h2></div>
+    <div class="kartu-isi">
+      <div class="grid grid-3">
+        {% for nama, jml in evaluasi.per_kategori.items() %}
+          {% set anggota = rk|selectattr('kategori', 'equalto', nama)|list %}
+          <div>
+            <h3>{{ nama }} <span class="badge">{{ jml }}</span></h3>
+            {% if anggota %}<p class="kecil">{{ anggota[0].rekomendasi }}</p>{% endif %}
+            <ol class="rapi rekom">
+              {% for r in anggota %}<li value="{{ r.peringkat }}">{{ r.nama }}</li>{% endfor %}
+            </ol>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  {# ---------- 5. Peringkat lengkap ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">5</span>Peringkat lengkap</h2></div>
+    <div class="tabel-bungkus">
+      <table class="tabel-padat">
+        <thead><tr><th class="tengah">#</th><th>Nama obat</th>{% for k in kr %}<th class="angka" title="{{ k.nama }}">{{ k.kode }}</th>{% endfor %}<th class="angka">Skor V</th><th>Kategori</th></tr></thead>
+        <tbody>
+          {% for r in rk %}
+            <tr><td class="tengah"><strong>{{ r.peringkat }}</strong></td><td>{{ r.nama }}</td>
+              {% for v in r.nilai %}<td class="angka">{{ v|angka }}</td>{% endfor %}
+              <td class="angka"><strong>{{ r.skor|dec(4) }}</strong></td><td>{{ badge_kategori(r.kategori) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {# ---------- 6. Kesimpulan per peringkat ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">6</span>Kesimpulan per peringkat</h2></div>
+    <div class="kartu-isi">
+      <p class="kecil">Kesimpulan disusun otomatis dari skor V, kontribusi tiap kriteria (bobot × r), dan selisih skor antarperingkat, sehingga selalu sesuai dengan data periode ini.</p>
+      <ol class="kesimpulan-daftar">
+        {% for i in insight %}
+          <li class="kesimpulan-item">
+            <div class="kesimpulan-kepala"><strong>{{ i.peringkat }}. {{ i.nama }}</strong> <span class="kecil">skor V {{ i.skor|dec(4) }}</span> {{ badge_kategori(i.kategori) }}</div>
+            <p class="mb-0">{{ i.kalimat[:-1]|join(' ') }}</p>
+            <p class="mb-0"><strong>Rekomendasi:</strong> {{ i.tindakan }}</p>
+            {% if i.perhatian %}<p class="kesimpulan-perhatian mb-0"><strong>Perhatian:</strong> {{ i.perhatian|join(' ') }}</p>{% endif %}
+          </li>
+        {% endfor %}
+      </ol>
+    </div>
+  </section>
+
+  {# ---------- 7. Simulasi ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">7</span>Simulasi bobot</h2>
+      {% if not sim %}<a class="btn btn-sekunder btn-s tanpa-cetak" href="{{ url_for('perangkingan') }}#simulasi">{{ ikon("sliders", 16) }}Atur simulasi</a>{% endif %}</div>
+    <div class="kartu-isi">
+      {% if sim %}
+        <div class="tabel-bungkus">
+          <table class="tabel-padat">
+            <thead><tr><th>Kriteria</th><th class="angka">Bobot AHP</th><th class="angka">Bobot simulasi</th><th class="angka">Selisih</th></tr></thead>
+            <tbody>
+              {% for k in kr %}
+                {% set a = sim.bobot_dasar[loop.index0] * 100 %}{% set b = sim.bobot_baru[loop.index0] * 100 %}
+                <tr><td><strong>{{ k.kode }}</strong> {{ k.nama }}</td><td class="angka">{{ a|dec(2) }}%</td><td class="angka">{{ b|dec(2) }}%</td><td class="angka">{{ '+' if b - a > 0 }}{{ (b - a)|dec(2) }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="mt-2">Dengan bobot simulasi, <strong>{{ sim.berubah }}</strong> dari {{ sim.baris|length }} obat berubah peringkat.</p>
+        {% set berubah = sim.baris|rejectattr('selisih_peringkat', 'equalto', 0)|list %}
+        {% if berubah %}
+          <div class="tabel-bungkus">
+            <table class="tabel-padat">
+              <thead><tr><th class="tengah">Baru</th><th>Nama obat</th><th class="tengah">Dasar</th><th class="tengah">Perubahan</th><th class="angka">Skor baru</th></tr></thead>
+              <tbody>
+                {% for b in berubah %}
+                  <tr><td class="tengah"><strong>{{ b.peringkat_baru }}</strong></td><td>{{ b.nama }}</td><td class="tengah">{{ b.peringkat_dasar }}</td>
+                    <td class="tengah">{% if b.selisih_peringkat > 0 %}<span class="badge badge-ok">▲ {{ b.selisih_peringkat }}</span>{% else %}<span class="badge badge-bad">▼ {{ -b.selisih_peringkat }}</span>{% endif %}</td>
+                    <td class="angka">{{ b.skor_baru|dec(4) }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
+      {% else %}
+        <p class="muted mb-0">Tidak ada simulasi bobot pada laporan ini. Atur simulasi di halaman Perangkingan, lalu buka Report dari sana agar hasilnya ikut tercetak.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  {# ---------- 7. Catatan metode ---------- #}
+  <section class="kartu laporan-bagian">
+    <div class="kartu-kepala"><h2><span class="langkah-no">8</span>Catatan metode</h2></div>
+    <div class="kartu-isi">
+      <ul class="rapi mb-0">
+        <li>Bobot kriteria dihitung dengan AHP dari perbandingan berpasangan skala Saaty; bobot dipakai bila CR ≤ {{ ahp.cr_limit|dec(1) }}.</li>
+        <li>SAW menormalisasi nilai: benefit r = x ÷ x maks; cost r = x min ÷ x. Skor V = Σ bobot × r.</li>
+        <li>Kategori prioritas membagi peringkat menjadi tiga kelompok sama besar (tinggi, sedang, rendah).</li>
+        <li>Harga jual = harga beli × (1 + markup {{ periode.markup|persen(1) }}), dibulatkan ke ribuan terdekat.</li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="laporan-ttd">
+    <div><span>Disusun oleh,</span><strong>{{ user.nama_lengkap }}</strong><small>{{ user.role }}</small></div>
+    <div><span>Mengetahui,</span><strong>Pemilik Apotek</strong><small>{{ nama_apotek }}</small></div>
+  </div>
+</article>
+{% endif %}
+{% endblock %}

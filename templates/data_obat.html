@@ -1,0 +1,297 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import num, badge_kategori, badge_status %}
+
+{# Kolom isian obat dipakai bersama oleh modal tambah & ubah. p = awalan id. #}
+{% macro medan_obat(p, sumber_label, sumber_awal) %}
+  <div class="medan">
+    <label for="{{ p }}-nama">Nama obat</label>
+    <input type="text" id="{{ p }}-nama" name="nama" maxlength="150" required>
+  </div>
+  <div class="baris-form">
+    <div class="medan">
+      <label for="{{ p }}-satuan">Satuan</label>
+      <input type="text" id="{{ p }}-satuan" name="satuan" maxlength="30" placeholder="strip, botol, tube…">
+    </div>
+    <div class="medan">
+      <label for="{{ p }}-hb">Harga beli (Rp)</label>
+      <input type="text" id="{{ p }}-hb" name="harga_beli" inputmode="decimal" required placeholder="4600">
+    </div>
+    <div class="medan">
+      <label for="{{ p }}-ob">Order per bulan</label>
+      <input type="text" id="{{ p }}-ob" name="order_bulan" inputmode="decimal" required placeholder="10">
+    </div>
+    <div class="medan">
+      <label for="{{ p }}-kb">Keluar per bulan</label>
+      <input type="text" id="{{ p }}-kb" name="keluar_bulan" inputmode="decimal" required placeholder="8">
+    </div>
+    <div class="medan">
+      <label for="{{ p }}-exp">Tanggal kedaluwarsa</label>
+      <input type="text" id="{{ p }}-exp" name="tgl_kedaluwarsa" maxlength="20" placeholder="bulan/tahun, mis. 8/2028"
+             pattern="\s*\d{1,2}\s*/\s*(\d{2}|\d{4})\s*" title="Format bulan/tahun, misalnya 8/2028 atau 9/28">
+    </div>
+    <div class="medan">
+      <label for="{{ p }}-sumber">Jenis data</label>
+      <select id="{{ p }}-sumber" name="sumber">
+        {% for k, lbl in sumber_label.items() %}
+          <option value="{{ k }}"{{ ' selected' if k == sumber_awal }}>{{ lbl }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+{% endmacro %}
+
+{% block aksi %}
+  <a class="btn btn-sekunder" href="{{ url_for('download_template') }}">{{ ikon("download", 18) }}Template kosong</a>
+  {% if total %}
+    <a class="btn btn-sekunder" href="{{ url_for('download_template', isi='data') }}">{{ ikon("download", 18) }}Unduh data</a>
+  {% endif %}
+  {% if user.is_admin %}
+    <button type="button" class="btn btn-sekunder" data-modal-buka="dlg-obat-tambah">{{ ikon("plus", 18) }}Tambah obat</button>
+    <button type="button" class="btn" data-modal-buka="dlg-upload">{{ ikon("upload", 18) }}Unggah Excel</button>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+{% if not user.is_admin %}
+  <div class="catatan mb-2">{{ ikon("lock", 16) }} Akun Owner bersifat hanya-baca: data obat dapat dilihat dan diunduh, tetapi tidak dapat diubah.</div>
+{% endif %}
+
+<section class="kartu">
+  <form class="toolbar" method="get" action="{{ url_for('data_obat') }}" role="search">
+    <div class="input-ikon">
+      {{ ikon("search", 18) }}
+      <input type="search" name="q" value="{{ q }}" placeholder="Cari nama obat…" aria-label="Cari nama obat">
+    </div>
+    <select name="sumber" data-kirim-otomatis aria-label="Jenis data">
+      <option value="">Semua jenis ({{ total }})</option>
+      {% for k, lbl in SUMBER_LABEL.items() %}
+        <option value="{{ k }}"{{ ' selected' if sumber == k }}>{{ lbl }} ({{ jumlah_sumber[k] }})</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-sekunder">Cari</button>
+    {% if q or sumber %}<a class="btn btn-bersih" href="{{ url_for('data_obat') }}">Atur ulang</a>{% endif %}
+  </form>
+
+  <div class="kartu-kepala">
+    <div>
+      <h2>Daftar obat</h2>
+      <p>Menampilkan {{ obat|length|angka }} dari {{ total|angka }} obat · markup {{ markup|persen(1) }} (harga jual dibulatkan ke ribuan)</p>
+    </div>
+  </div>
+
+  {% if obat %}
+  <div class="tabel-bungkus">
+    <table class="tabel-padat">
+      <thead>
+        <tr>
+          <th class="tengah">No</th>
+          <th>Nama obat</th>
+          <th class="angka" title="Harga beli / harga jual digenapkan (Rp)">Beli / jual (Rp)</th>
+          <th class="angka" title="Order per bulan / keluar per bulan">Order / keluar</th>
+          <th class="angka">Sisa stok</th>
+          <th class="tengah">Kedaluwarsa</th>
+          <th>Jenis</th>
+          <th>Peringkat</th>
+          {% if user.is_admin %}<th class="aksi"><span class="sr-only">Aksi</span></th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in obat %}
+          {% set pk = peringkat.get(o.id) %}
+          <tr>
+            <td class="tengah">{{ o.no }}</td>
+            <td style="min-width:190px"><span class="nama-sel">{{ o.nama }}</span>{% if o.satuan %}<span class="sub">{{ o.satuan }}</span>{% endif %}</td>
+            <td class="angka nowrap">{{ o.harga_beli|angka }} / {{ o.harga_jual_genap|angka }}</td>
+            <td class="angka nowrap">{{ num(o.order_bulan) }} / {{ num(o.keluar_bulan) }}</td>
+            <td class="angka">{% if (o.sisa_stok or 0) < 0 %}<span class="badge badge-bad" title="Keluar melebihi order">{{ o.sisa_stok|angka }}</span>{% else %}{{ o.sisa_stok|angka }}{% endif %}</td>
+            <td class="tengah nowrap">{{ o.tgl_kedaluwarsa or '-' }}</td>
+            <td><span class="badge {{ 'badge-ok' if o.sumber == 'tambahan' else ('badge-warn' if o.sumber == 'simulasi' else '') }}">{{ o.sumber_label|replace('Data ', '')|replace(' (Acuan)', '') }}</span></td>
+            <td class="nowrap">
+              {% if pk %}<strong>#{{ pk[0] }}</strong> {{ badge_kategori(pk[1]) }}{% else %}<span class="muted">-</span>{% endif %}
+            </td>
+            {% if user.is_admin %}
+            <td class="aksi">
+              <div class="aksi-baris">
+                <button type="button" class="btn btn-bersih btn-ikon" title="Ubah" aria-label="Ubah {{ o.nama }}"
+                        data-modal-buka="dlg-obat-edit" data-aksi="{{ url_for('obat_edit', oid=o.id) }}"
+                        data-isi-nama="{{ o.nama }}" data-isi-satuan="{{ o.satuan or '' }}"
+                        data-isi-harga_beli="{{ num(o.harga_beli) }}" data-isi-order_bulan="{{ num(o.order_bulan) }}"
+                        data-isi-keluar_bulan="{{ num(o.keluar_bulan) }}" data-isi-tgl_kedaluwarsa="{{ o.tgl_kedaluwarsa or '' }}"
+                        data-isi-sumber="{{ o.sumber }}">{{ ikon("edit", 18) }}</button>
+                <form method="post" action="{{ url_for('obat_hapus', oid=o.id) }}"
+                      data-konfirmasi="Obat '{{ o.nama }}' akan dihapus dan peringkat dihitung ulang."
+                      data-konfirmasi-judul="Hapus obat" data-konfirmasi-tombol="Hapus" data-konfirmasi-bahaya="1">
+                  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                  <button type="submit" class="btn btn-bersih btn-ikon" title="Hapus" aria-label="Hapus {{ o.nama }}">{{ ikon("trash", 18) }}</button>
+                </form>
+              </div>
+            </td>
+            {% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif total %}
+  <div class="kosong">
+    {{ ikon("search", 40) }}
+    <h3>Tidak ada obat yang cocok</h3>
+    <p>Ubah kata kunci atau jenis data, lalu coba lagi.</p>
+    <a class="btn btn-sekunder" href="{{ url_for('data_obat') }}">Atur ulang pencarian</a>
+  </div>
+  {% else %}
+  <div class="kosong">
+    {{ ikon("pill", 40) }}
+    <h3>Belum ada data obat pada periode ini</h3>
+    <p>{% if user.is_admin %}Unggah file Excel sesuai template atau tambahkan obat satu per satu.{% else %}Administrator belum mengisi data untuk periode ini.{% endif %}</p>
+    {% if user.is_admin %}<button type="button" class="btn" data-modal-buka="dlg-upload">{{ ikon("upload", 18) }}Unggah Excel</button>{% endif %}
+  </div>
+  {% endif %}
+</section>
+
+{# ---------- Riwayat unggahan ---------- #}
+<section class="kartu">
+  <div class="kartu-kepala">
+    <div><h2>Riwayat unggahan</h2><p>{{ riwayat|length }} catatan terbaru untuk periode ini.</p></div>
+  </div>
+  {% if riwayat %}
+  <div class="tabel-bungkus">
+    <table class="tabel-padat">
+      <thead>
+        <tr>
+          <th>Waktu</th><th>Berkas</th><th>Jenis</th><th>Status</th>
+          <th class="angka">Baris sah</th><th class="angka">Dilewati</th><th>CR</th><th>Oleh</th>
+          <th class="aksi"><span class="sr-only">Aksi</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for rw in riwayat %}
+          <tr>
+            <td class="nowrap">{{ rw.diunggah_pada|tgl }}</td>
+            <td class="nama-sel">{{ rw.nama_file }}</td>
+            <td>{{ SUMBER_LABEL.get(rw.mode, rw.mode) }}</td>
+            <td>{{ badge_status(rw.status) }}</td>
+            <td class="angka">{{ rw.jumlah_valid|angka }}</td>
+            <td class="angka">{{ rw.jumlah_dilewati|angka }}</td>
+            <td class="nowrap">
+              {% if rw.cr is not none %}<span class="pill {{ 'pill-ok' if rw.konsisten else 'pill-bad' }} tanpa-titik">{{ rw.cr|dec(4) }}</span>{% else %}<span class="muted">-</span>{% endif %}
+            </td>
+            <td>{{ rw.diunggah_oleh or '-' }}</td>
+            <td class="aksi">
+              <div class="aksi-baris">
+                <button type="button" class="btn btn-sekunder btn-s" data-modal-buka="dlg-ringkasan"
+                        data-ringkasan="{{ url_for('upload_ringkasan', rid=rw.id) }}">Detail</button>
+                {% if user.is_admin %}
+                <form method="post" action="{{ url_for('upload_hapus', rid=rw.id) }}"
+                      data-konfirmasi="Semua obat hasil unggahan '{{ rw.nama_file }}' ({{ rw.jumlah_valid }} baris) akan dihapus dari periode ini, lalu peringkat dihitung ulang. Data yang tergantikan oleh unggahan tersebut tidak dikembalikan."
+                      data-konfirmasi-judul="Batalkan unggahan" data-konfirmasi-tombol="Batalkan unggahan" data-konfirmasi-bahaya="1">
+                  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                  <button type="submit" class="btn btn-bersih btn-ikon" title="Batalkan unggahan" aria-label="Batalkan unggahan {{ rw.nama_file }}">{{ ikon("trash", 18) }}</button>
+                </form>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="kosong"><p class="mb-0">Belum ada unggahan untuk periode ini.</p></div>
+  {% endif %}
+</section>
+
+{# ---------- Modal: ringkasan unggahan (diisi lewat fetch) ---------- #}
+<dialog id="dlg-ringkasan" class="lebar" aria-labelledby="dlg-ringkasan-judul">
+  <div class="dialog-kepala">
+    <h2 id="dlg-ringkasan-judul">Ringkasan unggahan</h2>
+    <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+  </div>
+  <div class="dialog-isi" id="ringkasan-isi" aria-live="polite"></div>
+  <div class="dialog-aksi"><button type="button" class="btn btn-sekunder" data-modal-tutup>Tutup</button></div>
+</dialog>
+
+{% if user.is_admin %}
+{# ---------- Modal: tambah obat ---------- #}
+<dialog id="dlg-obat-tambah" class="lebar" aria-labelledby="dlg-obat-tambah-judul">
+  <form method="post" action="{{ url_for('obat_tambah') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="periode_id" value="{{ periode_aktif.id }}">
+    <div class="dialog-kepala">
+      <h2 id="dlg-obat-tambah-judul">Tambah obat</h2>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+    </div>
+    <div class="dialog-isi">
+      {{ medan_obat("ot", SUMBER_LABEL, "tambahan") }}
+      <p class="kecil mb-0">Harga jual, order/keluar per tahun, sisa stok, dan omset dihitung otomatis. Peringkat dihitung ulang setelah disimpan.</p>
+    </div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-sekunder" data-modal-tutup>Batal</button>
+      <button type="submit" class="btn">Simpan obat</button>
+    </div>
+  </form>
+</dialog>
+
+{# ---------- Modal: ubah obat ---------- #}
+<dialog id="dlg-obat-edit" class="lebar" aria-labelledby="dlg-obat-edit-judul">
+  <form method="post" action="">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="dialog-kepala">
+      <h2 id="dlg-obat-edit-judul">Ubah obat</h2>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+    </div>
+    <div class="dialog-isi">
+      {{ medan_obat("oe", SUMBER_LABEL, "dasar") }}
+    </div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-sekunder" data-modal-tutup>Batal</button>
+      <button type="submit" class="btn">Simpan perubahan</button>
+    </div>
+  </form>
+</dialog>
+
+{# ---------- Modal: unggah Excel ---------- #}
+{% set deskripsi = {
+  'dasar': 'Mengganti seluruh Data Dasar periode ini. Markup (sel D1) menjadi markup periode; sheet Kriteria & AHP dalam file (bila ada) menggantikan konfigurasi periode. Obat tambahan & simulasi tetap.',
+  'tambahan': 'Menambahkan obat baru; Data Dasar tetap. Sheet Kriteria & AHP dalam file diabaikan.',
+  'simulasi': 'Menambahkan obat simulasi untuk uji skenario. Sheet Kriteria & AHP dalam file (bila ada) diterapkan.'} %}
+<dialog id="dlg-upload" class="lebar" aria-labelledby="dlg-upload-judul">
+  <form method="post" action="{{ url_for('upload_excel') }}" enctype="multipart/form-data" id="form-upload"
+        data-konfirmasi="Seluruh Data Dasar periode '{{ periode_aktif.nama }}' akan diganti isi file ini. Lanjutkan?"
+        data-konfirmasi-judul="Ganti Data Dasar" data-konfirmasi-tombol="Ganti &amp; hitung ulang" data-konfirmasi-bahaya="1">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="periode_id" value="{{ periode_aktif.id }}">
+    <div class="dialog-kepala">
+      <h2 id="dlg-upload-judul">Unggah data Excel</h2>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+    </div>
+    <div class="dialog-isi">
+      <p>Periode tujuan: <strong>{{ periode_aktif.nama }}</strong>. Gunakan file berformat template (sheet <em>Stok Obat</em>, data mulai baris 4; sheet <em>Kriteria</em> dan <em>AHP</em> bersifat opsional). Ukuran maksimal 10 MB.</p>
+      <fieldset class="pilihan-mode">
+        <legend class="sr-only">Jenis data yang diunggah</legend>
+        {% for k, lbl in SUMBER_LABEL.items() %}
+          <label class="pilihan">
+            <input type="radio" name="mode" value="{{ k }}"{{ ' checked' if k == 'dasar' }}>
+            <span><strong>{{ lbl }}</strong><small>{{ deskripsi[k] }}</small></span>
+          </label>
+        {% endfor %}
+      </fieldset>
+      <div class="medan">
+        <label for="upload-file">File Excel (.xlsx)</label>
+        <input type="file" id="upload-file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+        <small>Belum punya file? <a href="{{ url_for('download_template') }}">Unduh template</a>{% if total %} atau <a href="{{ url_for('download_template', isi='data') }}">unduh data periode ini</a>{% endif %}.</small>
+      </div>
+    </div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-sekunder" data-modal-tutup>Batal</button>
+      <button type="submit" class="btn">{{ ikon("upload", 18) }}Unggah &amp; hitung</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/data_obat.js') }}" defer></script>
+{% endblock %}

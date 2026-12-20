@@ -1,0 +1,195 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import num %}
+
+{% block aksi %}
+  {% if user.is_admin %}
+    <button type="button" class="btn" data-modal-buka="dlg-periode-tambah">{{ ikon("plus", 18) }}Periode baru</button>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+{% if not user.is_admin %}
+  <div class="catatan mb-2">{{ ikon("lock", 16) }} Akun Owner bersifat hanya-baca. Anda dapat memilih periode aktif, tetapi tidak dapat mengubah data periode.</div>
+{% endif %}
+
+<section class="kartu">
+  <div class="kartu-kepala">
+    <div>
+      <h2>Daftar periode</h2>
+      <p>Setiap periode memiliki data obat, kriteria, bobot AHP, dan hasil peringkat sendiri.</p>
+    </div>
+    <span class="pill pill-abu tanpa-titik">{{ ringkas|length }} periode</span>
+  </div>
+  <div class="tabel-bungkus">
+    <table>
+      <thead>
+        <tr>
+          <th>Periode</th>
+          <th>Rentang tanggal</th>
+          <th class="angka">Markup</th>
+          <th class="angka">Obat</th>
+          <th>Konsistensi AHP</th>
+          <th>Terakhir dihitung</th>
+          <th class="aksi"><span class="sr-only">Aksi</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in ringkas %}
+          {% set p = r.p %}
+          <tr{% if r.aktif %} class="sorot"{% endif %}>
+            <td style="min-width:260px">
+              <span class="nama-sel">{{ p.nama }}</span>
+              {% if r.aktif %}<span class="badge badge-ok">Aktif</span>{% endif %}
+              {% if p.keterangan %}<span class="sub">{{ p.keterangan }}</span>{% endif %}
+            </td>
+            <td class="nowrap">
+              {% if p.tanggal_mulai or p.tanggal_selesai %}
+                {{ p.tanggal_mulai|tgl('%d-%m-%Y') if p.tanggal_mulai else '…' }} s.d. {{ p.tanggal_selesai|tgl('%d-%m-%Y') if p.tanggal_selesai else '…' }}
+              {% else %}<span class="muted">-</span>{% endif %}
+            </td>
+            <td class="angka">{{ p.markup|persen(1) }}</td>
+            <td class="angka">
+              <strong>{{ r.jumlah_obat|angka }}</strong>
+              <span class="sub nowrap">D {{ r.dasar }} · T {{ r.tambahan }} · S {{ r.simulasi }}</span>
+            </td>
+            <td>
+              {% if r.cr is not none %}
+                <span class="pill {{ 'pill-ok' if r.konsisten else 'pill-bad' }}">{{ 'Konsisten' if r.konsisten else 'Tidak konsisten' }} · CR {{ r.cr|dec(4) }}</span>
+              {% else %}<span class="pill pill-abu">Belum dihitung</span>{% endif %}
+            </td>
+            <td class="nowrap">{{ r.dihitung|tgl if r.dihitung else '-' }}</td>
+            <td class="aksi">
+              <div class="aksi-baris">
+                {% if not r.aktif %}
+                  <form method="post" action="{{ url_for('periode_pilih') }}">
+                    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                    <input type="hidden" name="periode_id" value="{{ p.id }}">
+                    <input type="hidden" name="next" value="{{ url_for('periode') }}">
+                    <button type="submit" class="btn btn-sekunder btn-s">Jadikan aktif</button>
+                  </form>
+                {% endif %}
+                {% if user.is_admin %}
+                  {% if r.jumlah_obat %}
+                    <form method="post" action="{{ url_for('periode_hitung_ulang', pid=p.id) }}">
+                      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                      <button type="submit" class="btn btn-bersih btn-ikon" title="Hitung ulang" aria-label="Hitung ulang {{ p.nama }}">{{ ikon("refresh", 18) }}</button>
+                    </form>
+                  {% endif %}
+                  <button type="button" class="btn btn-bersih btn-ikon" title="Ubah" aria-label="Ubah {{ p.nama }}"
+                          data-modal-buka="dlg-periode-edit" data-aksi="{{ url_for('periode_edit', pid=p.id) }}"
+                          data-isi-nama="{{ p.nama }}" data-isi-keterangan="{{ p.keterangan or '' }}"
+                          data-isi-tanggal_mulai="{{ p.tanggal_mulai.isoformat() if p.tanggal_mulai else '' }}"
+                          data-isi-tanggal_selesai="{{ p.tanggal_selesai.isoformat() if p.tanggal_selesai else '' }}"
+                          data-isi-markup="{{ num((p.markup * 100)|round(4)) }}%">{{ ikon("edit", 18) }}</button>
+                  {% if ringkas|length > 1 %}
+                    <form method="post" action="{{ url_for('periode_hapus', pid=p.id) }}"
+                          data-konfirmasi="Periode '{{ p.nama }}' beserta {{ r.jumlah_obat }} data obat, kriteria, dan hasil perhitungannya akan dihapus permanen."
+                          data-konfirmasi-judul="Hapus periode" data-konfirmasi-tombol="Hapus" data-konfirmasi-bahaya="1">
+                      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                      <button type="submit" class="btn btn-bersih btn-ikon" title="Hapus" aria-label="Hapus {{ p.nama }}">{{ ikon("trash", 18) }}</button>
+                    </form>
+                  {% endif %}
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% if user.is_admin %}
+{# ---------- Modal: periode baru ---------- #}
+<dialog id="dlg-periode-tambah" class="lebar" aria-labelledby="dlg-periode-tambah-judul">
+  <form method="post" action="{{ url_for('periode_tambah') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="dialog-kepala">
+      <h2 id="dlg-periode-tambah-judul">Periode baru</h2>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+    </div>
+    <div class="dialog-isi">
+      <div class="baris-form">
+        <div class="medan">
+          <label for="pt-nama">Nama periode</label>
+          <input type="text" id="pt-nama" name="nama" maxlength="80" placeholder="mis. Semester 1 2027" required>
+        </div>
+        <div class="medan">
+          <label for="pt-markup">Markup harga jual</label>
+          <input type="text" id="pt-markup" name="markup" inputmode="decimal" value="{{ num((periode_aktif.markup * 100)|round(4)) }}%">
+          <small>Harga jual = harga beli × (1 + markup). Boleh 12,5% atau 0,125.</small>
+        </div>
+        <div class="medan">
+          <label for="pt-mulai">Tanggal mulai</label>
+          <input type="date" id="pt-mulai" name="tanggal_mulai">
+        </div>
+        <div class="medan">
+          <label for="pt-selesai">Tanggal selesai</label>
+          <input type="date" id="pt-selesai" name="tanggal_selesai">
+        </div>
+      </div>
+      <div class="medan">
+        <label for="pt-ket">Keterangan</label>
+        <textarea id="pt-ket" name="keterangan" maxlength="500"></textarea>
+      </div>
+      <div class="medan">
+        <label for="pt-salin">Salin dari periode</label>
+        <select id="pt-salin" name="salin_dari">
+          <option value="">Mulai kosong (kriteria &amp; AHP bawaan)</option>
+          {% for r in ringkas %}
+            <option value="{{ r.p.id }}"{{ ' selected' if r.aktif }}>{{ r.p.nama }}</option>
+          {% endfor %}
+        </select>
+        <small>Menyalin kriteria dan penilaian AHP. Centang di bawah untuk ikut menyalin data obat.</small>
+      </div>
+      <label class="cek"><input type="checkbox" name="salin_obat" value="1"> Salin juga data obat (perhitungan langsung dijalankan)</label>
+    </div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-sekunder" data-modal-tutup>Batal</button>
+      <button type="submit" class="btn">Buat periode</button>
+    </div>
+  </form>
+</dialog>
+
+{# ---------- Modal: ubah periode ---------- #}
+<dialog id="dlg-periode-edit" class="lebar" aria-labelledby="dlg-periode-edit-judul">
+  <form method="post" action="">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="dialog-kepala">
+      <h2 id="dlg-periode-edit-judul">Ubah periode</h2>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+    </div>
+    <div class="dialog-isi">
+      <div class="baris-form">
+        <div class="medan">
+          <label for="pe-nama">Nama periode</label>
+          <input type="text" id="pe-nama" name="nama" maxlength="80" required>
+        </div>
+        <div class="medan">
+          <label for="pe-markup">Markup harga jual</label>
+          <input type="text" id="pe-markup" name="markup" inputmode="decimal">
+          <small>Bila diubah, harga jual dan peringkat dihitung ulang.</small>
+        </div>
+        <div class="medan">
+          <label for="pe-mulai">Tanggal mulai</label>
+          <input type="date" id="pe-mulai" name="tanggal_mulai">
+        </div>
+        <div class="medan">
+          <label for="pe-selesai">Tanggal selesai</label>
+          <input type="date" id="pe-selesai" name="tanggal_selesai">
+        </div>
+      </div>
+      <div class="medan">
+        <label for="pe-ket">Keterangan</label>
+        <textarea id="pe-ket" name="keterangan" maxlength="500"></textarea>
+      </div>
+    </div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-sekunder" data-modal-tutup>Batal</button>
+      <button type="submit" class="btn">Simpan</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}

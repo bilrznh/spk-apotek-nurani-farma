@@ -1,0 +1,309 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import kosong_hasil, badge_kategori, num %}
+
+{% block aksi %}
+  {% if hasil %}
+    {% set wq = {} %}
+    {% for k, v in request.args.items() if k.startswith('w_') %}{% set _ = wq.update({k: v}) %}{% endfor %}
+    <a class="btn btn-sekunder" href="{{ url_for('report_unduh', **wq) }}" data-tautan-sim="{{ url_for('report_unduh') }}">{{ ikon("download", 18) }}Unduh Excel</a>
+    <a class="btn" href="{{ url_for('report', **wq) }}" data-tautan-sim="{{ url_for('report') }}">{{ ikon("file", 18) }}Buka report</a>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+{% if not hasil %}
+  {{ kosong_hasil(galat, periode_aktif) }}
+{% else %}
+{% set kr = hasil.kriteria %}
+{% set kodes = hasil.kodes %}
+
+{# ---------- Ringkasan ---------- #}
+<div class="grid grid-4">
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("pill", 22) }}</span><span class="stat-label">Obat dinilai</span></div>
+    <div class="stat-nilai">{{ evaluasi.jumlah|angka }}</div>
+    <div class="stat-ket">{{ periode_aktif.nama }}</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon ok">{{ ikon("trophy", 22) }}</span><span class="stat-label">Skor tertinggi</span></div>
+    <div class="stat-nilai">{{ evaluasi.skor_maks|dec(4) }}</div>
+    <div class="stat-ket">{{ hasil.ranking[0].nama }}</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon">{{ ikon("bar", 22) }}</span><span class="stat-label">Skor rata-rata</span></div>
+    <div class="stat-nilai">{{ evaluasi.skor_rata2|dec(4) }}</div>
+    <div class="stat-ket">Seluruh {{ evaluasi.jumlah|angka }} obat</div>
+  </div>
+  <div class="kartu stat">
+    <div class="stat-atas"><span class="stat-ikon warn">{{ ikon("alert", 22) }}</span><span class="stat-label">Skor terendah</span></div>
+    <div class="stat-nilai">{{ evaluasi.skor_min|dec(4) }}</div>
+    <div class="stat-ket">{{ hasil.ranking[-1].nama }}</div>
+  </div>
+</div>
+
+{# ---------- Insight periode ---------- #}
+<section class="kartu mt-3 insight-periode" id="insight-periode" aria-labelledby="ip-judul">
+  <div class="kartu-kepala"><div><h2 id="ip-judul">{{ insight_ringkas.judul }}</h2><p>Ringkasan tertulis dari hasil perhitungan AHP dan SAW pada periode ini.</p></div></div>
+  <div class="kartu-isi">{% set ip = insight_ringkas %}{% include "partials/insight_periode.html" %}</div>
+</section>
+
+{# ---------- Grafik & sebaran ---------- #}
+<div class="grid grid-2-1 mt-3">
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>15 obat teratas</h2><p>Skor preferensi V, makin tinggi makin diutamakan.</p></div></div>
+    <div class="kartu-isi">
+      <div class="grafik" data-grafik="batang"
+           data-json='{{ {"label": chart.label, "nilai": chart.skor}|tojson }}'
+           data-opsi='{{ {"desimal": 4, "lebar": 640, "tinggiBaris": 27, "kiri": 190, "potong": 28, "judul": "Skor preferensi 15 obat teratas"}|tojson }}'></div>
+    </div>
+  </section>
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>Kategori prioritas</h2><p>Tiga kelompok sama besar.</p></div></div>
+    <div class="kartu-isi">
+      <div class="proporsi">
+        {% for nama, jml in evaluasi.per_kategori.items() %}
+          {% set kelas = 't' if nama == 'Prioritas Tinggi' else ('r' if nama == 'Prioritas Rendah' else 's') %}
+          {% set contoh = hasil.ranking|selectattr('kategori', 'equalto', nama)|first %}
+          <div class="proporsi-item {{ kelas }}">
+            <div class="proporsi-atas"><span>{{ nama }}</span><strong>{{ jml|angka }} obat</strong></div>
+            <div class="proporsi-bar" role="img" aria-label="{{ nama }}: {{ jml }} dari {{ evaluasi.jumlah }}"><i style="width: {{ ((jml / evaluasi.jumlah * 100) if evaluasi.jumlah else 0)|round(1) }}%"></i></div>
+            {% if contoh %}<span class="kecil">{{ contoh.rekomendasi }}</span>{% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+</div>
+
+{# ---------- Teratas & terbawah ---------- #}
+<div class="toolbar-lepas mt-3">
+  <form method="get" class="flex items-center gap-1 wrap diam">
+    {% for k, v in request.args.items() if k != 'n' %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    <label for="pilih-n">Tampilkan</label>
+    <select id="pilih-n" name="n" data-kirim-otomatis style="width:auto">
+      {% for v in [3, 5, 7, 10] %}<option value="{{ v }}"{{ ' selected' if v == n }}>{{ v }}</option>{% endfor %}
+    </select>
+    <span class="muted">obat teratas &amp; terbawah</span>
+  </form>
+</div>
+<div class="grid grid-2 mt-1">
+  {% for judul, sub, daftar in [
+      ("Prioritas pengadaan teratas", "Utamakan restock obat berikut.", evaluasi.atas),
+      ("Prioritas terendah", "Tunda atau kurangi pengadaan; evaluasi perputaran stok.", evaluasi.bawah)] %}
+  <section class="kartu">
+    <div class="kartu-kepala"><div><h2>{{ judul }}</h2><p>{{ sub }}</p></div></div>
+    <div class="tabel-bungkus">
+      <table class="tabel-padat">
+        <thead><tr><th class="tengah">#</th><th>Nama obat</th><th class="angka">Skor V</th><th>Kategori</th><th class="tengah" title="Kriteria dengan kontribusi terbesar / terkecil">Kuat / lemah</th></tr></thead>
+        <tbody>
+          {% for r in daftar %}
+            <tr>
+              <td class="tengah"><strong>{{ r.peringkat }}</strong></td>
+              <td>{{ r.nama }}{% if r.satuan %}<span class="sub">{{ r.satuan }}</span>{% endif %}</td>
+              <td class="angka">{{ r.skor|dec(4) }}</td>
+              <td>{{ badge_kategori(r.kategori) }}</td>
+              <td class="tengah nowrap"><span class="badge badge-ok">{{ r.faktor_kuat }}</span> <span class="badge badge-warn">{{ r.faktor_lemah }}</span></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endfor %}
+</div>
+
+{# ---------- Peringkat lengkap ---------- #}
+<section class="kartu mt-3">
+  <div class="kartu-kepala">
+    <div><h2>Peringkat lengkap</h2><p>Seluruh obat berurutan menurut skor V.</p></div>
+    <span class="kecil" id="hitung-tbl-peringkat" aria-live="polite"></span>
+  </div>
+  <div class="toolbar">
+    <div class="input-ikon">{{ ikon("search", 18) }}<input type="search" placeholder="Cari nama obat…" data-cari="#tbl-peringkat" aria-label="Cari nama obat"></div>
+    <select data-kat-tabel="#tbl-peringkat" aria-label="Saring kategori">
+      <option value="">Semua kategori</option>
+      {% for nama in evaluasi.per_kategori %}<option value="{{ nama }}">{{ nama }}</option>{% endfor %}
+    </select>
+    <div class="toolbar-kanan">
+      <button type="button" class="btn btn-s btn-sekunder" id="insight-buka">Buka semua kesimpulan</button>
+      <button type="button" class="btn btn-s btn-bersih" id="insight-tutup">Tutup semua</button>
+    </div>
+  </div>
+  <div class="tabel-bungkus tabel-gulir">
+    <table id="tbl-peringkat">
+      <thead>
+        <tr>
+          <th class="tengah">Peringkat</th><th>Nama obat</th><th class="angka">Skor V</th><th>Kategori</th><th>Rekomendasi</th>
+          <th class="tengah" title="Kriteria dengan kontribusi terbesar / terkecil">Kuat / lemah</th>
+          <th title="Kesimpulan tertulis per peringkat. Klik untuk membuka">Kesimpulan peringkat</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in hasil.ranking %}
+          {% set ins = insight[r.id] %}
+          <tr data-kat="{{ r.kategori }}" data-teks="{{ r.peringkat }} {{ r.nama }} {{ r.satuan or '' }} {{ r.kategori }} {{ r.rekomendasi }} {{ r.faktor_kuat }} {{ r.faktor_lemah }}">
+            <td class="tengah"><strong>{{ r.peringkat }}</strong></td>
+            <td>{{ r.nama }}{% if r.satuan %}<span class="sub">{{ r.satuan }}</span>{% endif %}</td>
+            <td class="angka">{{ r.skor|dec(4) }}</td>
+            <td>{{ badge_kategori(r.kategori) }}</td>
+            <td class="interpretasi" style="min-width:230px">{{ r.rekomendasi }}</td>
+            <td class="tengah nowrap"><span class="badge badge-ok">{{ r.faktor_kuat }}</span> <span class="badge badge-warn">{{ r.faktor_lemah }}</span></td>
+            <td class="insight-sel">
+              <button type="button" class="insight-toggle" aria-expanded="false" aria-controls="ins-{{ r.id }}" title="Buka atau tutup kesimpulan peringkat">
+                <span class="insight-ikon" aria-hidden="true"></span><span class="insight-ringkas">{{ ins.ringkas }}</span>
+                {% if ins.perhatian %}<span class="badge badge-warn insight-flag" title="Ada catatan perhatian">Perhatian</span>{% endif %}
+              </button>
+            </td>
+          </tr>
+          <tr class="baris-insight" id="ins-{{ r.id }}" hidden>
+            <td colspan="7">
+              <div class="insight-isi">
+                <p class="insight-teks">{{ ins.kalimat[:-1]|join(' ') }}</p>
+                <p class="insight-rekomendasi"><strong>Rekomendasi:</strong> {{ ins.tindakan }}</p>
+                {% if ins.perhatian %}<ul class="catatan-daftar">{% for t in ins.perhatian %}<li class="warn">{{ t }}</li>{% endfor %}</ul>{% endif %}
+              </div>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{# ---------- Simulasi bobot ---------- #}
+<section class="kartu mt-3" id="simulasi"
+         data-kodes='{{ kodes|tojson }}' data-dasar='{{ bobot_persen.values()|list|tojson }}'
+         data-fokus="{{ fokus }}">
+  <div class="kartu-kepala">
+    <div><h2>Simulasi bobot kriteria</h2><p>Ubah bobot untuk melihat dampaknya pada peringkat. Bobot otomatis diskalakan agar total 100%; nilai AHP asli tidak berubah.</p></div>
+    <span class="pill pill-abu tanpa-titik" id="sim-ringkas">{% if sim %}{{ sim.berubah }} dari {{ sim.baris|length }} obat berubah peringkat{% else %}Belum ada simulasi{% endif %}</span>
+  </div>
+  <form method="get" action="{{ url_for('perangkingan') }}#simulasi" id="form-sim">
+    {% if request.args.get('n') %}<input type="hidden" name="n" value="{{ request.args.get('n') }}">{% endif %}
+    {% if request.args.get('fokus') %}<input type="hidden" name="fokus" value="{{ request.args.get('fokus') }}">{% endif %}
+    <div class="kartu-isi">
+      <div class="sim-bobot">
+        {% for k in kr %}
+          {% set nilai_awal = ((sim.bobot_baru[loop.index0] * 100) if sim else bobot_persen[k.kode])|round(2) %}
+          <div class="medan">
+            <label for="w-{{ k.kode }}"><strong>{{ k.kode }}</strong> · {{ k.nama }}</label>
+            <div class="sim-isian">
+              <input type="text" inputmode="decimal" id="w-{{ k.kode }}" name="w_{{ k.kode }}" value="{{ num(nilai_awal) }}" data-kode="{{ k.kode }}" aria-describedby="wb-{{ k.kode }}">
+              <span class="sim-persen">%</span>
+            </div>
+            <small id="wb-{{ k.kode }}">Bobot AHP {{ bobot_persen[k.kode]|dec(2) }}% <span class="sim-norm" data-norm="{{ k.kode }}"></span></small>
+          </div>
+        {% endfor %}
+      </div>
+
+      <div class="sim-fokus">
+        <label for="sim-geser-kode">Geser satu kriteria</label>
+        <div class="sim-geser">
+          <select id="sim-geser-kode" style="width:auto">
+            {% for k in kr %}<option value="{{ k.kode }}"{{ ' selected' if k.kode == fokus }}>{{ k.kode }}</option>{% endfor %}
+          </select>
+          <input type="range" id="sim-geser" min="0" max="100" step="1" value="{{ bobot_persen[fokus]|round|int }}" aria-label="Bobot kriteria terpilih dalam persen">
+          <output id="sim-geser-nilai" for="sim-geser">{{ bobot_persen[fokus]|round|int }}%</output>
+        </div>
+        <small>Bobot kriteria lain menyesuaikan secara proporsional.</small>
+      </div>
+    </div>
+    <div class="bilah-simpan">
+      <span class="kecil" style="margin-right:auto;align-self:center">Total isian: <strong id="sim-total">-</strong></span>
+      <a class="btn btn-sekunder" href="{{ url_for('perangkingan', n=request.args.get('n')) }}#simulasi" id="sim-reset">{{ ikon("refresh", 18) }}Kembalikan ke bobot AHP</a>
+      <button type="submit" class="btn">{{ ikon("check", 18) }}Terapkan simulasi</button>
+    </div>
+  </form>
+
+  <div class="toolbar">
+    <label class="cek"><input type="checkbox" id="sim-berubah"> Hanya yang peringkatnya berubah</label>
+    <span class="kecil" id="sim-bobot-baru"></span>
+  </div>
+  <div class="tabel-bungkus tabel-gulir">
+    <table class="tabel-padat" id="tbl-sim">
+      <thead><tr><th class="tengah">Peringkat baru</th><th>Nama obat</th><th class="angka">Skor baru</th><th class="tengah">Peringkat dasar</th><th class="angka">Skor dasar</th><th class="tengah">Perubahan</th></tr></thead>
+      <tbody id="sim-isi">
+        {% if sim %}
+          {% for b in sim.baris %}
+            <tr data-selisih="{{ b.selisih_peringkat }}">
+              <td class="tengah"><strong>{{ b.peringkat_baru }}</strong></td>
+              <td>{{ b.nama }}</td>
+              <td class="angka">{{ b.skor_baru|dec(4) }}</td>
+              <td class="tengah">{{ b.peringkat_dasar }}</td>
+              <td class="angka">{{ b.skor_dasar|dec(4) }}</td>
+              <td class="tengah">
+                {% if b.selisih_peringkat > 0 %}<span class="badge badge-ok">▲ {{ b.selisih_peringkat }}</span>
+                {% elif b.selisih_peringkat < 0 %}<span class="badge badge-bad">▼ {{ -b.selisih_peringkat }}</span>
+                {% else %}<span class="muted">–</span>{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        {% else %}
+          <tr><td colspan="6" class="kosong-kecil muted tengah" style="padding:22px">Ubah salah satu bobot atau geser kriteria di atas untuk melihat peringkat baru.</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{# ---------- Sapuan sensitivitas ---------- #}
+<section class="kartu mt-3" id="sensitivitas">
+  <div class="kartu-kepala">
+    <div><h2>Sensitivitas kriteria {{ sapuan.kriteria }}</h2><p>Skor dan peringkat 5 obat teratas saat bobot {{ sapuan.kriteria }} disapu 0–100% (bobot lain menyesuaikan). Bobot AHP saat ini {{ (sapuan.bobot_dasar_x * 100)|dec(1) }}%.</p></div>
+    <form method="get" class="flex items-center gap-1 diam">
+      {% for k, v in request.args.items() if k != 'fokus' %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+      <label for="pilih-fokus">Kriteria</label>
+      <select id="pilih-fokus" name="fokus" data-kirim-otomatis style="width:auto">
+        {% for k in kr %}<option value="{{ k.kode }}"{{ ' selected' if k.kode == fokus }}>{{ k.kode }} · {{ k.nama|truncate(26, True) }}</option>{% endfor %}
+      </select>
+    </form>
+  </div>
+  {% set label_x = [] %}{% for t in sapuan.x %}{% set _ = label_x.append((t * 100)|round|int ~ '%') %}{% endfor %}
+  {% set seri_skor = [] %}{% set seri_rank = [] %}
+  {% for s in sapuan.seri %}
+    {% set _ = seri_skor.append({"nama": s.nama, "nilai": s.skor}) %}
+    {% set _ = seri_rank.append({"nama": s.nama, "nilai": s.peringkat}) %}
+  {% endfor %}
+  <div class="grid grid-2" style="gap:0">
+    <div class="kartu-isi">
+      <h3 class="sub-judul mt-0">Skor preferensi V</h3>
+      <div class="grafik" data-grafik="garis"
+           data-json='{{ {"x": label_x, "seri": seri_skor}|tojson }}'
+           data-opsi='{{ {"desimal": 3, "lebar": 560, "tinggi": 300, "judul": "Skor V terhadap bobot kriteria"}|tojson }}'></div>
+    </div>
+    <div class="kartu-isi">
+      <h3 class="sub-judul mt-0">Peringkat (1 di atas)</h3>
+      <div class="grafik" data-grafik="garis"
+           data-json='{{ {"x": label_x, "seri": seri_rank}|tojson }}'
+           data-opsi='{{ {"desimal": 0, "lebar": 560, "tinggi": 300, "balik": true, "min": 1, "judul": "Peringkat terhadap bobot kriteria"}|tojson }}'></div>
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var tbl = document.getElementById("tbl-peringkat");
+  if (!tbl) return;
+  function atur(btn, buka) {
+    var tr = btn.closest("tr"), det = tr.nextElementSibling;
+    btn.setAttribute("aria-expanded", buka ? "true" : "false");
+    det.classList.toggle("terbuka", buka);
+    det.hidden = !buka || tr.hidden;
+  }
+  tbl.addEventListener("click", function (e) {
+    var btn = e.target.closest(".insight-toggle");
+    if (btn) atur(btn, btn.getAttribute("aria-expanded") !== "true");
+  });
+  /* Buka semua: hanya baris yang terlihat (mengikuti pencarian/filter). Tutup semua: seluruh baris. */
+  function semua(buka) { tbl.querySelectorAll(".insight-toggle").forEach(function (b) { if (!buka || !b.closest("tr").hidden) atur(b, buka); }); }
+  var bb = document.getElementById("insight-buka"), bt = document.getElementById("insight-tutup");
+  if (bb) bb.addEventListener("click", function () { semua(true); });
+  if (bt) bt.addEventListener("click", function () { semua(false); });
+})();
+</script>
+{% if hasil %}<script src="{{ url_for('static', filename='js/perangkingan.js') }}" defer></script>{% endif %}
+{% endblock %}

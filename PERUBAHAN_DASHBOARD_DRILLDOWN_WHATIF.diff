@@ -1,0 +1,2809 @@
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/README.md /home/claude/proj/apotek_nurani_farma/README.md
+--- /home/claude/orig/apotek_nurani_farma/README.md	2026-12-02 02:59:26.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/README.md	2026-12-03 05:05:47.872909493 +0000
+@@ -96,3 +96,23 @@
+ - **Cadangan**: salin `instance/apotek.db` dan folder `uploads/` saat aplikasi berhenti.
+ - **Reset ke kondisi awal**: hentikan aplikasi, hapus `instance/apotek.db`, jalankan ulang `python app.py`.
+   (Seluruh data dan akun yang pernah diubah akan hilang.)
++
++## Tahap 7 - Drill Down & What-If di Dashboard
++
++**Drill Down (hanya-baca)** - klik kartu KPI, batang grafik, kelompok prioritas, atau baris peringkat untuk membuka panel samping:
++Ringkasan (dashboard) -> Menengah (KPI / kategori / kriteria: bobot, kontribusi, skor AHP-SAW) -> Detail obat
++(atribut, rincian skor, status & catatan, riwayat). Dilengkapi breadcrumb, tombol Kembali / Atur ulang, pencarian & filter kategori.
++Filter periode: `?periode=<id>` pada `/dashboard` (mode hanya-lihat, periode aktif di sesi tidak berubah).
++
++**What-If Analysis (eksploratif)** - ubah bobot kriteria (slider/angka, normalisasi otomatis atau total wajib 100%),
++pilih skenario cepat, dan/atau ubah nilai kriteria obat tertentu. Hasil dihitung ulang oleh `spk_engine.simulasi_whatif`
++(logika SAW yang sama dengan perhitungan aktual) dan dibandingkan Aktual vs Simulasi (peringkat, skor, panah ↑ ↓ =, Δ skor, kategori).
++Simulasi TIDAK pernah menulis ke database.
++
++| Endpoint | Metode | Keterangan |
++|---|---|---|
++| `/api/dashboard/drill?jenis=kpi\|kategori\|kriteria\|obat&kunci=..&periode=..` | GET | login (Admin/Owner), hanya-baca |
++| `/api/dashboard/whatif` | POST JSON | login + token CSRF; Admin/Owner; tanpa efek samping |
++
++Berkas: `static/js/dashboard_drill.js`, `static/js/dashboard_whatif.js`, `templates/partials/drawer_drill.html`.
++Uji: `python -m unittest tests.test_spk_engine` (engine murni, tanpa DB) dan `python -m unittest discover -s tests` (lengkap).
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/app.py /home/claude/proj/apotek_nurani_farma/app.py
+--- /home/claude/orig/apotek_nurani_farma/app.py	2026-12-01 23:10:10.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/app.py	2026-12-02 09:56:05.145848211 +0000
+@@ -7,12 +7,14 @@
+ from __future__ import annotations
+ 
+ import calendar
++import math
+ import os
+ import re
+ import secrets
+ from datetime import date, datetime, timedelta
+ from functools import wraps
+ from io import BytesIO
++from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+ 
+ from flask import (Flask, abort, flash, g, jsonify, redirect, render_template, request,
+                    send_file, session, url_for)
+@@ -233,6 +235,40 @@
+     return p
+ 
+ 
++def periode_tampil() -> M.Periode:
++    """Periode yang ditampilkan dashboard: ?periode=<id> (hanya-lihat, sesi TIDAK berubah)
++    atau periode aktif bila parameter kosong / tidak dikenal."""
++    pid = request.args.get("periode", type=int)
++    if pid:
++        p = db.session.get(M.Periode, pid)
++        if p is not None:
++            return p
++    return periode_aktif()
++
++
++def _periode_dari(pid) -> M.Periode:
++    """Periode untuk endpoint API: kosong = periode aktif; id tidak valid = 400; tidak ada = 404."""
++    if pid in (None, ""):
++        return periode_aktif()
++    try:
++        pid = int(pid)
++    except (TypeError, ValueError):
++        abort(400, "Parameter periode tidak valid.")
++    p = db.session.get(M.Periode, pid)
++    if p is None:
++        abort(404, "Periode tidak ditemukan.")
++    return p
++
++
++def _tanpa_param_periode(nxt):
++    """Buang ?periode= dari tautan 'next' agar memilih periode aktif tidak tertimpa mode hanya-lihat."""
++    if not nxt:
++        return nxt
++    b = urlsplit(nxt)
++    q = [(k, v) for k, v in parse_qsl(b.query, keep_blank_values=True) if k != "periode"]
++    return urlunsplit(("", "", b.path, urlencode(q), b.fragment))
++
++
+ def hitung_live(p: M.Periode):
+     """(hasil, galat) AHP -> SAW -> Ranking dari data periode saat ini (di-cache per request)."""
+     cache = g.setdefault("_hasil", {})
+@@ -352,10 +388,26 @@
+ # ==========================================================================
+ # Dashboard
+ # ==========================================================================
++def _data_analisis(p: M.Periode, hasil: dict) -> dict:
++    """Konteks awal untuk skrip Drill Down & What-If (dibaca dari <script type=application/json>)."""
++    kodes, saw = hasil["kodes"], hasil["saw"]
++    return {
++        "periode_id": p.id, "periode_nama": p.nama, "kodes": kodes,
++        "kriteria": [{"kode": k["kode"], "nama": k["nama"], "tipe": k["tipe"],
++                      "bobot_persen": saw["bobot"][j] * 100} for j, k in enumerate(hasil["kriteria"])],
++        "preset": eng.preset_bobot(hasil),
++        "obat": [{"id": alt["id"], "nama": alt["nama"], "peringkat": saw["peringkat"][i],
++                  "nilai": {kd: hasil["X"][i][j] for j, kd in enumerate(kodes)}}
++                 for i, alt in enumerate(hasil["alternatif"])],
++        "maks_ubah": eng.MAKS_UBAH_NILAI,
++        "toleransi_total": eng.TOL_TOTAL_BOBOT * 100,
++    }
++
++
+ @app.route("/dashboard")
+ @login_required
+ def dashboard():
+-    p = periode_aktif()
++    p = periode_tampil()
+     hasil, galat = hitung_live(p)
+     obat = M.obat_periode(p.id)
+     per_sumber = {s: sum(1 for o in obat if o.sumber == s) for s in M.SUMBER_LABEL}
+@@ -374,18 +426,267 @@
+             "jumlah_kriteria": len(M.kriteria_periode(p.id)),
+             "stok_menipis": sum(1 for o in obat if (o.sisa_stok or 0) <= 0)}
+     ev = eng.evaluasi_peringkat(hasil, 5) if hasil else None
+-    chart = None
++    chart = analisis = None
+     if hasil:
+         chart = {"bobot": {"label": hasil["kodes"], "nilai": hasil["ahp"]["bobot"]},
+                  "top": {"label": [r["nama"] for r in hasil["ranking"][:10]],
+-                         "nilai": [r["skor"] for r in hasil["ranking"][:10]]},
++                         "nilai": [r["skor"] for r in hasil["ranking"][:10]],
++                         "kunci": [r["id"] for r in hasil["ranking"][:10]]},
+                  "kategori": ev["per_kategori"]}
++        analisis = _data_analisis(p, hasil)
++    aktif = periode_aktif()
+     return render("dashboard.html", "Dashboard", f"Ringkasan periode {p.nama}", crumbs=[("Beranda", None)],
+-                  hasil=hasil, galat=galat, stat=stat, evaluasi=ev, chart=chart,
++                  hasil=hasil, galat=galat, stat=stat, evaluasi=ev, chart=chart, analisis=analisis,
++                  periode_lihat=p, lihat_lain=(p.id != aktif.id),
+                   kedaluwarsa=kedaluwarsa[:8], riwayat=p.riwayat_upload[:5])
+ 
+ 
+ # ==========================================================================
++# Dashboard - Drill Down (hanya-baca) & What-If Analysis (eksploratif, tidak menyimpan)
++# ==========================================================================
++KPI_DRILL = {  # kunci -> (judul, subjudul, label metrik, tipe metrik)
++    "obat": ("Jumlah obat", "Seluruh obat pada periode ini beserta asal datanya.", "Asal data", "teks"),
++    "omset": ("Estimasi omset/tahun", "Keluar/tahun × harga jual; diurutkan dari kontribusi terbesar.",
++              "Omset/tahun", "rp"),
++    "laba": ("Estimasi laba/tahun", "Untung/unit × keluar/tahun; diurutkan dari kontribusi terbesar.",
++             "Laba/tahun", "rp"),
++    "stok": ("Stok habis / minus", "Obat dengan sisa stok ≤ 0 (order/tahun − keluar/tahun).",
++             "Sisa stok", "angka"),
++}
++
++
++def _angka_json(v):
++    """Angka dari JSON: int/float (bukan bool) atau teks format Indonesia/Inggris; None bila tidak valid."""
++    if v is None or isinstance(v, bool):
++        return None
++    if isinstance(v, (int, float)):
++        try:
++            x = float(v)
++        except OverflowError:
++            return None
++        return x if math.isfinite(x) else None
++    if isinstance(v, str):
++        return parse_angka(v)
++    return None
++
++
++def _drill_kpi(p: M.Periode, hasil, kunci: str) -> dict:
++    if kunci not in KPI_DRILL:
++        abort(400, "Kartu ringkasan tidak dikenal.")
++    judul, sub, label_metrik, tipe = KPI_DRILL[kunci]
++    obat = M.obat_periode(p.id)
++    rk = {r["id"]: r for r in hasil["ranking"]} if hasil else {}
++
++    def metrik(o):
++        return {"obat": None, "omset": o.omset_tahun or 0, "laba": o.laba_tahun,
++                "stok": o.sisa_stok or 0}[kunci]
++
++    daftar = [o for o in obat if kunci != "stok" or (o.sisa_stok or 0) <= 0]
++    if kunci in ("omset", "laba"):
++        daftar.sort(key=lambda o: -(metrik(o) or 0))
++    elif kunci == "stok":
++        daftar.sort(key=lambda o: (o.sisa_stok or 0))
++    total = sum(metrik(o) or 0 for o in daftar) if kunci in ("omset", "laba") else None
++    baris = []
++    for o in daftar:
++        r = rk.get(o.id)
++        m = metrik(o)
++        baris.append({"id": o.id, "no": o.no, "nama": o.nama, "satuan": o.satuan, "metrik": m,
++                      "metrik_teks": o.sumber_label if kunci == "obat" else None,
++                      "porsi": (m / total) if (total and m is not None) else None,
++                      "peringkat": r["peringkat"] if r else None, "skor": r["skor"] if r else None,
++                      "kategori": r["kategori"] if r else None})
++    ringkas = []
++    if kunci == "obat":
++        ringkas = [{"label": lbl, "jumlah": sum(1 for o in obat if o.sumber == k)}
++                   for k, lbl in M.SUMBER_LABEL.items()]
++    return {"jenis": "kpi", "kunci": kunci, "judul": judul, "sub": sub, "metrik_label": label_metrik,
++            "metrik_tipe": tipe, "total": total, "jumlah": len(baris), "ringkas": ringkas, "obat": baris,
++            "ada_peringkat": bool(hasil)}
++
++
++def _drill_obat(p: M.Periode, hasil, galat, oid) -> dict:
++    try:
++        oid = int(oid)
++    except (TypeError, ValueError):
++        abort(400, "ID obat tidak valid.")
++    o = M.Obat.query.filter_by(id=oid, periode_id=p.id).first()
++    if o is None:
++        abort(404, "Obat tidak ditemukan pada periode ini.")
++    skor = None
++    if hasil:
++        try:
++            skor = eng.rincian_skor_obat(hasil, o.id)
++        except KeyError:
++            skor = None
++
++    atribut = [
++        {"label": "Harga beli", "nilai": o.harga_beli, "tipe": "rp"},
++        {"label": "Harga jual (markup %s%%)" % _angka_id((p.markup or 0) * 100, 1), "nilai": o.harga_jual, "tipe": "rp"},
++        {"label": "Harga jual digenapkan", "nilai": o.harga_jual_genap, "tipe": "rp"},
++        {"label": "Untung per unit", "nilai": o.untung_unit, "tipe": "rp"},
++        {"label": "Order per bulan", "nilai": o.order_bulan, "tipe": "angka"},
++        {"label": "Keluar per bulan", "nilai": o.keluar_bulan, "tipe": "angka"},
++        {"label": "Order per tahun", "nilai": o.order_tahun, "tipe": "angka"},
++        {"label": "Keluar per tahun", "nilai": o.keluar_tahun, "tipe": "angka"},
++        {"label": "Sisa stok (order − keluar)", "nilai": o.sisa_stok, "tipe": "angka"},
++        {"label": "Omset per tahun", "nilai": o.omset_tahun, "tipe": "rp"},
++        {"label": "Laba per tahun", "nilai": o.laba_tahun, "tipe": "rp"},
++        {"label": "Kedaluwarsa", "nilai": o.tgl_kedaluwarsa or "-", "tipe": "teks"},
++    ]
++
++    catatan = []
++
++    def tambah(tingkat, teks):
++        catatan.append({"tingkat": tingkat, "teks": teks})
++
++    if (o.harga_beli or 0) <= 0:
++        tambah("warn", "Harga beli ≤ 0: kriteria bertipe Cost memakai aturan khusus (r = 1).")
++    sisa = o.sisa_stok or 0
++    if sisa < 0:
++        tambah("warn", f"Keluar/tahun melebihi order/tahun (sisa stok {_angka_id(sisa)}). "
++                       "Periksa data order atau pertimbangkan restock.")
++    elif sisa == 0:
++        tambah("warn", "Sisa stok 0: stok habis, pertimbangkan restock.")
++    if o.untung_unit < 0:
++        tambah("bad", "Keuntungan per unit negatif setelah pembulatan harga jual.")
++    d_exp = parse_kedaluwarsa(o.tgl_kedaluwarsa)
++    if d_exp:
++        sisa_hari = (d_exp - date.today()).days
++        if sisa_hari < 0:
++            tambah("bad", f"Sudah kedaluwarsa {_angka_id(-sisa_hari)} hari lalu ({o.tgl_kedaluwarsa}).")
++        elif sisa_hari <= 90:
++            tambah("warn", f"Kedaluwarsa {_angka_id(sisa_hari)} hari lagi ({o.tgl_kedaluwarsa}).")
++        elif sisa_hari <= 180:
++            tambah("info", f"Mendekati kedaluwarsa: {_angka_id(sisa_hari)} hari lagi ({o.tgl_kedaluwarsa}).")
++    elif o.tgl_kedaluwarsa:
++        tambah("info", f"Format tanggal kedaluwarsa '{o.tgl_kedaluwarsa}' tidak terbaca (gunakan bulan/tahun, mis. 8/2028).")
++    if o.sumber == M.SUMBER_SIMULASI:
++        tambah("info", "Data uji coba (Data Simulasi); tetap ikut dihitung dalam peringkat periode ini.")
++    elif o.sumber == M.SUMBER_TAMBAHAN:
++        tambah("info", "Data tambahan di luar data dasar periode ini.")
++    if skor:
++        tambah("info", f"Faktor terkuat {skor['faktor_kuat']}, faktor terlemah {skor['faktor_lemah']}.")
++    if not catatan:
++        tambah("ok", "Tidak ada catatan khusus pada data obat ini.")
++
++    asal = {"sumber": o.sumber, "sumber_label": o.sumber_label, "dibuat_pada": f_tgl(o.dibuat_pada), "upload": None}
++    if o.upload:
++        u = o.upload
++        asal["upload"] = {"id": u.id, "nama_file": u.nama_file, "mode_label": M.SUMBER_LABEL.get(u.mode, u.mode),
++                          "diunggah_oleh": u.diunggah_oleh, "diunggah_pada": f_tgl(u.diunggah_pada),
++                          "status": u.status}
++    periode_lain = []
++    kembar = (M.Obat.query.filter(db.func.lower(M.Obat.nama) == (o.nama or "").lower())
++              .order_by(M.Obat.periode_id, M.Obat.id).all())
++    for k in kembar:
++        if k.id == o.id and skor:
++            periode_lain.append({"periode_id": p.id, "periode": p.nama, "peringkat": skor["peringkat"],
++                                 "total": skor["total"], "skor": skor["skor"], "kategori": skor["kategori"],
++                                 "ini": True})
++        elif k.hasil_saw:
++            periode_lain.append({"periode_id": k.periode_id, "periode": k.periode.nama,
++                                 "peringkat": k.hasil_saw.peringkat,
++                                 "total": M.HasilSAW.query.filter_by(periode_id=k.periode_id).count(),
++                                 "skor": k.hasil_saw.skor, "kategori": k.hasil_saw.kategori, "ini": k.id == o.id})
++    return {"jenis": "obat", "id": o.id, "no": o.no, "nama": o.nama, "satuan": o.satuan,
++            "sumber": o.sumber, "sumber_label": o.sumber_label, "skor": skor,
++            "galat_skor": None if skor else (galat or "Perhitungan skor belum tersedia."),
++            "atribut": atribut, "catatan": catatan, "riwayat": {"asal": asal, "periode": periode_lain}}
++
++
++@app.route("/api/dashboard/drill")
++@login_required
++def api_dashboard_drill():
++    """GET ?jenis=kpi|kategori|kriteria|obat &kunci=... [&periode=<id>] - semua hanya-baca."""
++    p = _periode_dari(request.args.get("periode"))
++    jenis, kunci = request.args.get("jenis", ""), request.args.get("kunci", "")
++    hasil, galat = hitung_live(p)
++    if jenis == "kpi":
++        data = _drill_kpi(p, hasil, kunci)
++    elif jenis == "obat":
++        data = _drill_obat(p, hasil, galat, kunci)
++    elif jenis in ("kategori", "kriteria"):
++        if not hasil:
++            return jsonify({"error": galat or "Perhitungan periode ini belum tersedia."}), 400
++        try:
++            if jenis == "kategori":
++                data = {"jenis": "kategori", "judul": kunci, **eng.rincian_kategori(hasil, kunci)}
++            else:
++                d = eng.rincian_kriteria(hasil, kunci)
++                data = {"jenis": "kriteria", "judul": f"{d['kode']} · {d['nama']}", **d}
++        except KeyError:
++            abort(404, "Kategori atau kriteria tidak ditemukan pada periode ini.")
++    else:
++        abort(400, "Jenis drill down tidak dikenal.")
++    data["periode"] = {"id": p.id, "nama": p.nama}
++    return jsonify(data)
++
++
++@app.route("/api/dashboard/whatif", methods=["POST"])
++@login_required
++def api_dashboard_whatif():
++    """
++    Simulasi What-If; TIDAK menulis ke database (boleh dipakai Admin maupun Owner).
++    Body JSON: {"periode": id?, "normalisasi": true,
++                "bobot": {"C1": 30, ...}            # persen; kriteria yang tidak ada = bobot aktual
++                "ubah": [{"obat_id": 12, "kode": "C2", "mode": "persen"|"nilai", "nilai": 10}]}
++    """
++    body = request.get_json(silent=True)
++    if not isinstance(body, dict):
++        body = {}
++    p = _periode_dari(body.get("periode"))
++    hasil, galat = hitung_live(p)
++    if not hasil:
++        return jsonify({"error": galat or "Perhitungan periode ini belum tersedia."}), 400
++    kodes, dasar = hasil["kodes"], hasil["saw"]["bobot"]
++
++    bobot_in = body.get("bobot")
++    if bobot_in is None:
++        bobot = list(dasar)
++    elif isinstance(bobot_in, dict):
++        bobot = []
++        for k, w0 in zip(kodes, dasar):
++            if k not in bobot_in:
++                bobot.append(w0)
++                continue
++            v = _angka_json(bobot_in[k])
++            if v is None or v < 0:
++                return jsonify({"error": f"Bobot {k} tidak valid (harus angka ≥ 0)."}), 400
++            bobot.append(v / 100)
++    else:
++        return jsonify({"error": "Format bobot tidak valid."}), 400
++
++    ubah_in = body.get("ubah") or []
++    if not isinstance(ubah_in, list):
++        return jsonify({"error": "Format perubahan nilai tidak valid."}), 400
++    if len(ubah_in) > eng.MAKS_UBAH_NILAI:
++        return jsonify({"error": f"Maksimal {eng.MAKS_UBAH_NILAI} perubahan nilai obat per simulasi."}), 400
++    ubah = []
++    for u in ubah_in:
++        if not isinstance(u, dict):
++            return jsonify({"error": "Format perubahan nilai tidak valid."}), 400
++        oid = u.get("obat_id")
++        if isinstance(oid, bool) or not isinstance(oid, (int, str)):
++            return jsonify({"error": "ID obat pada perubahan nilai tidak valid."}), 400
++        try:
++            oid = int(oid)
++        except ValueError:
++            return jsonify({"error": "ID obat pada perubahan nilai tidak valid."}), 400
++        v = _angka_json(u.get("nilai"))
++        if v is None:
++            return jsonify({"error": "Nilai perubahan harus berupa angka."}), 400
++        ubah.append({"obat_id": oid, "kode": u.get("kode"), "mode": u.get("mode"), "nilai": v})
++
++    try:
++        sim = eng.simulasi_whatif(hasil, bobot, ubah, normalisasi=body.get("normalisasi", True) is not False)
++    except ValueError as e:
++        return jsonify({"error": str(e)}), 400
++    sim["periode"] = {"id": p.id, "nama": p.nama}
++    return jsonify(sim)
++
++
++# ==========================================================================
+ # Periode
+ # ==========================================================================
+ def _salin_konfigurasi(sumber: M.Periode, tujuan: M.Periode, salin_obat: bool):
+@@ -428,7 +729,7 @@
+         flash("Periode tidak ditemukan.", "error")
+     else:
+         session["periode_id"] = p.id
+-    return redirect(next_aman(request.form.get("next")) or url_for("dashboard"))
++    return redirect(_tanpa_param_periode(next_aman(request.form.get("next"))) or url_for("dashboard"))
+ 
+ 
+ @app.route("/periode/tambah", methods=["POST"])
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/spk_engine.py /home/claude/proj/apotek_nurani_farma/spk_engine.py
+--- /home/claude/orig/apotek_nurani_farma/spk_engine.py	2026-12-01 22:48:47.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/spk_engine.py	2026-12-02 09:53:16.852367326 +0000
+@@ -540,3 +540,333 @@
+         if t["untung_unit"] < 0:
+             warn.append(f"{nm}: keuntungan/unit negatif setelah pembulatan harga jual.")
+     return {"errors": err, "warnings": warn}
++
++
++# --------------------------------------------------------------------------
++# 8. Drill Down dashboard (Tahap 7) - fungsi murni, hanya-baca
++#    Semua fungsi menerima dict hasil dari jalankan_spk() dan tidak mengubahnya.
++# --------------------------------------------------------------------------
++def _peta_indeks(hasil: dict) -> dict:
++    """{id obat: indeks alternatif} sesuai urutan matriks keputusan."""
++    return {alt["id"]: i for i, alt in enumerate(hasil["alternatif"])}
++
++
++def _baris_ranking(hasil: dict, indeks: int) -> dict:
++    """Baris 'ranking' milik alternatif ke-indeks. Peringkat 1..N unik, jadi baris
++    ranking (terurut menurut peringkat) dapat dicari langsung tanpa bergantung pada id."""
++    return hasil["ranking"][hasil["saw"]["peringkat"][indeks] - 1]
++
++
++def rincian_kriteria(hasil: dict, kode: str) -> dict:
++    """Level menengah: rincian satu kriteria (bobot, aturan normalisasi, statistik nilai,
++    dan kontribusi tiap obat terhadap skor). KeyError bila kode tidak dikenal."""
++    kodes = hasil["kodes"]
++    if kode not in kodes:
++        raise KeyError(kode)
++    j = kodes.index(kode)
++    kr, saw = hasil["kriteria"][j], hasil["saw"]
++    tipe = saw["tipe"][j]
++    bobot = saw["bobot"][j]
++    m = len(hasil["alternatif"])
++    kolom = [hasil["X"][i][j] for i in range(m)]
++    kontrib = [saw["terbobot"][i][j] for i in range(m)]
++    rank_k = beri_peringkat(kontrib)
++    obat = []
++    for i, alt in enumerate(hasil["alternatif"]):
++        rk = _baris_ranking(hasil, i)
++        skor = saw["skor"][i]
++        obat.append({
++            "id": alt["id"], "no": alt.get("no"), "nama": alt.get("nama"), "satuan": rk.get("satuan"),
++            "nilai": kolom[i], "r": saw["r"][i][j], "kontribusi": kontrib[i],
++            "porsi": kontrib[i] / skor if skor > 0 else 0.0,
++            "peringkat_kriteria": rank_k[i],
++            "skor": skor, "peringkat": saw["peringkat"][i], "kategori": rk["kategori"],
++        })
++    obat.sort(key=lambda o: o["peringkat_kriteria"])
++    total_skor = sum(saw["skor"])
++    total_kontrib = sum(kontrib)
++    return {
++        "kode": kode, "nama": kr.get("nama"), "tipe": tipe, "atribut": kr.get("atribut"),
++        "atribut_label": ATRIBUT_LABEL.get(kr.get("atribut"), kr.get("atribut")),
++        "sumber": kr.get("sumber", ""), "alasan": kr.get("alasan", ""),
++        "bobot": bobot, "bobot_persen": bobot * 100,
++        "aturan": ATURAN_NORMALISASI[tipe],
++        "acuan": {"maks": saw["maks"][j], "min_positif": saw["min_positif"][j]},
++        "statistik": {
++            "jumlah": m, "maks": max(kolom) if m else 0.0, "min": min(kolom) if m else 0.0,
++            "rata2": sum(kolom) / m if m else 0.0,
++            "total_kontribusi": total_kontrib,
++            "porsi_skor_total": total_kontrib / total_skor if total_skor > 0 else 0.0,
++        },
++        "obat": obat,
++    }
++
++
++def rincian_kategori(hasil: dict, kategori: str) -> dict:
++    """Level menengah: obat dalam satu kelompok prioritas + kontribusi rata-rata tiap kriteria.
++    KeyError bila nama kategori tidak dikenal."""
++    nama_kat = [k for k, _ in KATEGORI_PRIORITAS]
++    if kategori not in nama_kat:
++        raise KeyError(kategori)
++    rows = [r for r in hasil["ranking"] if r["kategori"] == kategori]   # sudah urut peringkat
++    kodes, saw = hasil["kodes"], hasil["saw"]
++    jml = len(rows)
++    rata = [sum(r["terbobot"][j] for r in rows) / jml if jml else 0.0 for j in range(len(kodes))]
++    jumlah_rata = sum(rata)
++    komponen = [{
++        "kode": kodes[j], "nama": hasil["kriteria"][j].get("nama"), "tipe": saw["tipe"][j],
++        "bobot_persen": saw["bobot"][j] * 100, "rata_kontribusi": rata[j],
++        "porsi": rata[j] / jumlah_rata if jumlah_rata > 0 else 0.0,
++    } for j in range(len(kodes))]
++    skor = [r["skor"] for r in rows]
++    return {
++        "kategori": kategori, "rekomendasi": rekomendasi_prioritas(kategori),
++        "jumlah": jml, "total": len(hasil["ranking"]),
++        "persen_dari_total": jml / len(hasil["ranking"]) * 100 if hasil["ranking"] else 0.0,
++        "skor_maks": max(skor) if skor else 0.0, "skor_min": min(skor) if skor else 0.0,
++        "skor_rata2": sum(skor) / jml if jml else 0.0,
++        "peringkat_awal": rows[0]["peringkat"] if rows else None,
++        "peringkat_akhir": rows[-1]["peringkat"] if rows else None,
++        "komponen": komponen,
++        "obat": [{"id": r["id"], "no": r["no"], "nama": r["nama"], "satuan": r.get("satuan"),
++                  "skor": r["skor"], "peringkat": r["peringkat"], "kategori": r["kategori"],
++                  "faktor_kuat": r["faktor_kuat"], "faktor_lemah": r["faktor_lemah"],
++                  "terbobot": r["terbobot"]} for r in rows],
++    }
++
++
++def rincian_skor_obat(hasil: dict, obat_id) -> dict:
++    """Level detail: rincian perhitungan skor SAW satu obat. KeyError bila id tidak ada."""
++    idx = _peta_indeks(hasil).get(obat_id)
++    if idx is None:
++        raise KeyError(obat_id)
++    saw, rk = hasil["saw"], hasil["ranking"]
++    total = len(rk)
++    peringkat = saw["peringkat"][idx]
++    skor = saw["skor"][idx]
++    baris = _baris_ranking(hasil, idx)
++    komponen = []
++    for j, kr in enumerate(hasil["kriteria"]):
++        tipe = saw["tipe"][j]
++        x = hasil["X"][idx][j]
++        if tipe == TIPE_BENEFIT:
++            acuan, aturan = saw["maks"][j], "x ÷ x maks"
++        else:
++            acuan = saw["min_positif"][j]
++            aturan = "x min ÷ x" if (x > 0 and acuan is not None) else "x ≤ 0 → r = 1"
++        kontrib = saw["terbobot"][idx][j]
++        peringkat_kontrib = 1 + sum(1 for i in range(total) if saw["terbobot"][i][j] > kontrib + 1e-12)
++        komponen.append({
++            "kode": kr["kode"], "nama": kr.get("nama"), "tipe": tipe,
++            "atribut_label": ATRIBUT_LABEL.get(kr.get("atribut"), kr.get("atribut")),
++            "x": x, "acuan": acuan, "aturan": aturan, "r": saw["r"][idx][j],
++            "bobot": saw["bobot"][j], "bobot_persen": saw["bobot"][j] * 100,
++            "kontribusi": kontrib, "porsi": kontrib / skor if skor > 0 else 0.0,
++            "peringkat_kontribusi": peringkat_kontrib,
++        })
++
++    def tetangga(r):
++        if r is None:
++            return None
++        return {"id": r["id"], "nama": r["nama"], "peringkat": r["peringkat"], "skor": r["skor"],
++                "selisih_skor": abs(r["skor"] - skor)}
++
++    return {
++        "id": obat_id, "no": hasil["alternatif"][idx].get("no"), "nama": hasil["alternatif"][idx].get("nama"),
++        "satuan": baris.get("satuan"), "skor": skor, "peringkat": peringkat, "total": total,
++        "kategori": baris["kategori"], "rekomendasi": baris["rekomendasi"],
++        "faktor_kuat": baris["faktor_kuat"], "faktor_lemah": baris["faktor_lemah"],
++        "komponen": komponen,
++        "atas": tetangga(rk[peringkat - 2] if peringkat > 1 else None),
++        "bawah": tetangga(rk[peringkat] if peringkat < total else None),
++    }
++
++
++# --------------------------------------------------------------------------
++# 9. What-If Analysis (Tahap 7) - eksploratif, TIDAK menyimpan apa pun
++# --------------------------------------------------------------------------
++MAKS_UBAH_NILAI = 25            # batas jumlah perubahan nilai obat per simulasi
++TOL_TOTAL_BOBOT = 5e-4          # toleransi total bobot 100% bila normalisasi otomatis mati (±0,05%)
++FAKTOR_EFISIENSI = 3.0          # pengali bobot kriteria Cost pada skenario 'Fokus Efisiensi/Biaya'
++FAKTOR_PRIORITAS = 1.5          # pengali dua bobot terbesar pada skenario 'Fokus Kualitas/Prioritas Utama'
++ATURAN_NORMALISASI = {TIPE_BENEFIT: "r = x ÷ x maks", TIPE_COST: "r = x min ÷ x (x ≤ 0 → r = 1)"}
++
++
++def _fmt_koma(x: float, desimal: int = 2) -> str:
++    return f"{x:.{desimal}f}".replace(".", ",")
++
++
++def preset_bobot(hasil: dict) -> list[dict]:
++    """Skenario bobot cepat. 'bobot_persen' sudah ternormalisasi (total 100). Skenario yang
++    tidak berlaku pada kriteria periode ini ditandai tersedia=False beserta alasannya."""
++    kodes, saw = hasil["kodes"], hasil["saw"]
++    dasar, tipe, n = list(saw["bobot"]), saw["tipe"], len(hasil["kodes"])
++
++    def persen(mentah):
++        return [w * 100 for w in normalisasi_bobot(mentah)]
++
++    aktual = persen(dasar)
++    out = [{"kunci": "aktual", "tombol": "Reset ke Bobot Aktual", "nama": "Bobot Aktual",
++            "deskripsi": "Bobot hasil AHP periode ini (kondisi aktual).",
++            "bobot_persen": aktual, "tersedia": True, "alasan": ""}]
++
++    cost = [j for j in range(n) if tipe[j] == TIPE_COST]
++    if cost and len(cost) < n:
++        out.append({"kunci": "efisiensi", "tombol": "Fokus Efisiensi/Biaya", "nama": "Fokus Efisiensi/Biaya",
++                    "deskripsi": f"Kriteria Cost ({', '.join(kodes[j] for j in cost)}) diperkuat "
++                                 f"{_fmt_koma(FAKTOR_EFISIENSI, 0)}× lalu dinormalkan.",
++                    "bobot_persen": persen([w * FAKTOR_EFISIENSI if j in cost else w for j, w in enumerate(dasar)]),
++                    "tersedia": True, "alasan": ""})
++    else:
++        out.append({"kunci": "efisiensi", "tombol": "Fokus Efisiensi/Biaya", "nama": "Fokus Efisiensi/Biaya",
++                    "deskripsi": "Memperkuat kriteria bertipe Cost (makin kecil makin baik).",
++                    "bobot_persen": aktual, "tersedia": False,
++                    "alasan": ("Tidak ada kriteria bertipe Cost pada periode ini." if not cost
++                               else "Semua kriteria bertipe Cost, sehingga skenario tidak membedakan.")})
++
++    if n >= 3:
++        atas = sorted(range(n), key=lambda j: (-dasar[j], j))[:2]
++        out.append({"kunci": "prioritas", "tombol": "Fokus Kualitas/Prioritas Utama",
++                    "nama": "Fokus Kualitas/Prioritas Utama",
++                    "deskripsi": f"Dua kriteria berbobot AHP terbesar ({', '.join(kodes[j] for j in atas)}) "
++                                 f"diperkuat {_fmt_koma(FAKTOR_PRIORITAS, 1)}× lalu dinormalkan.",
++                    "bobot_persen": persen([w * FAKTOR_PRIORITAS if j in atas else w for j, w in enumerate(dasar)]),
++                    "tersedia": True, "alasan": ""})
++    else:
++        out.append({"kunci": "prioritas", "tombol": "Fokus Kualitas/Prioritas Utama",
++                    "nama": "Fokus Kualitas/Prioritas Utama",
++                    "deskripsi": "Memperkuat dua kriteria berbobot terbesar.",
++                    "bobot_persen": aktual, "tersedia": False,
++                    "alasan": "Perlu minimal 3 kriteria agar ada kriteria yang tidak diperkuat."})
++
++    out.append({"kunci": "seimbang", "tombol": "Seimbang", "nama": "Seimbang",
++                "deskripsi": "Semua kriteria diberi bobot sama besar.",
++                "bobot_persen": [100 / n] * n, "tersedia": True, "alasan": ""})
++    return out
++
++
++def _terapkan_ubah_nilai(hasil: dict, ubah: list[dict]):
++    """Salinan matriks keputusan dengan perubahan nilai kriteria pada obat tertentu.
++    Setiap item: {obat_id, kode, mode: 'persen'|'nilai', nilai}. Data asli tidak disentuh."""
++    kodes, peta = hasil["kodes"], _peta_indeks(hasil)
++    X = [list(baris) for baris in hasil["X"]]
++    if len(ubah) > MAKS_UBAH_NILAI:
++        raise ValueError(f"Maksimal {MAKS_UBAH_NILAI} perubahan nilai obat per simulasi.")
++    terpakai, rincian = set(), []
++    for u in ubah:
++        oid, kode, mode = u.get("obat_id"), u.get("kode"), u.get("mode")
++        if oid not in peta:
++            raise ValueError("Obat yang diubah tidak ditemukan pada periode ini.")
++        if kode not in kodes:
++            raise ValueError(f"Kriteria '{kode}' tidak dikenal.")
++        if mode not in ("persen", "nilai"):
++            raise ValueError("Mode perubahan harus 'persen' atau 'nilai'.")
++        try:
++            v = float(u.get("nilai"))
++        except (TypeError, ValueError):
++            raise ValueError("Nilai perubahan harus berupa angka.") from None
++        if not math.isfinite(v):
++            raise ValueError("Nilai perubahan harus berupa angka yang wajar.")
++        if (oid, kode) in terpakai:
++            raise ValueError(f"Perubahan ganda untuk kriteria {kode} pada obat yang sama.")
++        terpakai.add((oid, kode))
++        i, j = peta[oid], kodes.index(kode)
++        lama = X[i][j]
++        if mode == "persen":
++            if v < -100 or v > 1000:
++                raise ValueError("Perubahan persen harus antara −100% dan +1.000%.")
++            baru = lama * (1 + v / 100)
++        else:
++            if v < 0:
++                raise ValueError("Nilai baru tidak boleh negatif.")
++            baru = v
++        X[i][j] = baru
++        rincian.append({"obat_id": oid, "nama": hasil["alternatif"][i].get("nama"), "kode": kode,
++                        "mode": mode, "nilai": v, "nilai_lama": lama, "nilai_baru": baru})
++    return X, rincian, {peta[r["obat_id"]] for r in rincian}
++
++
++def simulasi_whatif(hasil: dict, bobot_baru: list[float] | None = None,
++                    ubah: list[dict] | None = None, normalisasi: bool = True) -> dict:
++    """
++    Simulasi What-If: hitung ulang SAW penuh (normalisasi r ikut dihitung ulang bila nilai obat
++    diubah) dengan bobot dan/atau nilai kriteria baru, lalu bandingkan dengan kondisi aktual.
++
++    bobot_baru  : bobot (pecahan) per kriteria searah hasil['kodes']; None = bobot aktual.
++    ubah        : daftar perubahan nilai obat (lihat _terapkan_ubah_nilai).
++    normalisasi : True  -> bobot diskalakan agar total tepat 1.
++                  False -> total bobot wajib 100% (toleransi TOL_TOTAL_BOBOT), bila tidak ValueError.
++    Fungsi ini murni: tidak mengubah 'hasil' dan tidak menyimpan apa pun.
++    """
++    kodes, saw = hasil["kodes"], hasil["saw"]
++    n = len(kodes)
++    dasar = list(saw["bobot"])
++    if bobot_baru is None:
++        mentah = list(dasar)
++    else:
++        if len(bobot_baru) != n:
++            raise ValueError("Jumlah bobot simulasi tidak sama dengan jumlah kriteria.")
++        mentah = []
++        for k, w in zip(kodes, bobot_baru):
++            try:
++                w = float(w)
++            except (TypeError, ValueError):
++                raise ValueError(f"Bobot {k} harus berupa angka.") from None
++            if not math.isfinite(w) or w < 0:
++                raise ValueError(f"Bobot {k} harus berupa angka ≥ 0.")
++            mentah.append(w)
++    total_mentah = sum(mentah)
++    if total_mentah <= 0:
++        raise ValueError("Total bobot harus lebih dari 0.")
++    if not normalisasi and abs(total_mentah - 1.0) > TOL_TOTAL_BOBOT:
++        raise ValueError(f"Normalisasi otomatis nonaktif: total bobot {_fmt_koma(total_mentah * 100)}% "
++                         "harus 100% (toleransi ±0,05%).")
++    bw = normalisasi_bobot(mentah)
++
++    ubah = list(ubah or [])
++    X, rincian_ubah, indeks_diubah = _terapkan_ubah_nilai(hasil, ubah)
++    saw_baru = saw_hitung(X, saw["tipe"], bw)
++    skor_baru, rank_baru = saw_baru["skor"], saw_baru["peringkat"]
++    total = len(hasil["alternatif"])
++
++    baris = []
++    for i, alt in enumerate(hasil["alternatif"]):
++        rk_dasar = saw["peringkat"][i]
++        kat_dasar = hasil["ranking"][rk_dasar - 1]["kategori"]
++        kat_baru = kategori_prioritas(rank_baru[i], total)
++        selisih = rk_dasar - rank_baru[i]                     # > 0 = naik
++        d_skor = round(skor_baru[i] - saw["skor"][i], 12) + 0.0   # + 0.0 membuang -0.0
++        baris.append({
++            "id": alt["id"], "no": alt.get("no"), "nama": alt.get("nama"),
++            "satuan": hasil["ranking"][rk_dasar - 1].get("satuan"),
++            "skor_dasar": saw["skor"][i], "peringkat_dasar": rk_dasar, "kategori_dasar": kat_dasar,
++            "skor_baru": skor_baru[i], "peringkat_baru": rank_baru[i], "kategori_baru": kat_baru,
++            "selisih_peringkat": selisih, "selisih_skor": d_skor,
++            "arah": "naik" if selisih > 0 else ("turun" if selisih < 0 else "tetap"),
++            "diubah": i in indeks_diubah, "kategori_berubah": kat_dasar != kat_baru,
++        })
++    baris.sort(key=lambda b: b["peringkat_baru"])
++
++    naik = [b for b in baris if b["arah"] == "naik"]
++    turun = [b for b in baris if b["arah"] == "turun"]
++    puncak_dasar = hasil["ranking"][0]["nama"] if hasil["ranking"] else None
++    puncak_baru = baris[0]["nama"] if baris else None
++    ringkasan = {
++        "jumlah": total, "naik": len(naik), "turun": len(turun), "tetap": total - len(naik) - len(turun),
++        "kategori_berubah": sum(1 for b in baris if b["kategori_berubah"]),
++        "puncak_dasar": puncak_dasar, "puncak_baru": puncak_baru,
++        "puncak_berubah": puncak_dasar != puncak_baru,
++        "naik_terbesar": max(naik, key=lambda b: b["selisih_peringkat"])["nama"] if naik else None,
++        "naik_terbesar_selisih": max((b["selisih_peringkat"] for b in naik), default=0),
++        "turun_terbesar": min(turun, key=lambda b: b["selisih_peringkat"])["nama"] if turun else None,
++        "turun_terbesar_selisih": -min((b["selisih_peringkat"] for b in turun), default=0),
++    }
++    identik = (not ubah) and all(abs(a - b) < 1e-9 for a, b in zip(bw, dasar))
++    return {
++        "kodes": list(kodes), "normalisasi": bool(normalisasi), "identik": identik,
++        "bobot_dasar": dasar, "bobot_dasar_persen": [w * 100 for w in dasar],
++        "bobot_baru": bw, "bobot_baru_persen": [w * 100 for w in bw],
++        "total_input_persen": total_mentah * 100, "total_bobot": sum(bw),
++        "ubah": rincian_ubah, "baris": baris, "ringkasan": ringkasan,
++        "berubah": sum(1 for b in baris if b["selisih_peringkat"] != 0),
++    }
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/static/css/style.css /home/claude/proj/apotek_nurani_farma/static/css/style.css
+--- /home/claude/orig/apotek_nurani_farma/static/css/style.css	2026-12-01 23:10:10.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/static/css/style.css	2026-12-03 05:03:54.790201853 +0000
+@@ -632,3 +632,134 @@
+   .laporan-ttd div { display: grid; gap: 2px; }
+   .laporan-ttd strong { margin-top: 64px; border-top: 1px solid #333; padding-top: 4px; }
+ }
++
++/* ==========================================================================
++   Tahap 7 - Drill Down & What-If di dashboard
++   ========================================================================== */
++.klik { cursor: pointer; }
++.kartu.stat.klik { transition: border-color .15s, box-shadow .15s; }
++.kartu.stat.klik:hover { border-color: var(--line-strong); box-shadow: 0 4px 14px rgba(31, 60, 110, .1); }
++.stat-atas .stat-telusur { margin-left: auto; display: inline-flex; color: var(--ink-3); transition: transform .15s, color .15s; }
++.stat.klik:hover .stat-telusur, .stat.klik:focus-visible .stat-telusur { color: var(--primary-d); transform: translateX(2px); }
++tr.klik:focus-visible { outline-offset: -3px; }
++tr.klik:hover td { background: var(--primary-faint); }
++.proporsi-item.klik { padding: 8px 10px; margin: -8px -10px; border-radius: var(--radius); }
++.proporsi-item.klik:hover { background: var(--surface-2); }
++.badge.klik-lencana { cursor: pointer; }
++.badge.klik-lencana:hover { filter: brightness(.95); text-decoration: underline; }
++.grafik .g-klik { cursor: pointer; }
++.grafik .g-klik:hover .g-batang, .grafik .g-klik:focus-visible .g-batang { fill: var(--primary-d); }
++.grafik .g-klik:focus-visible { outline: none; }
++.grafik .g-klik:focus-visible .g-batang { stroke: var(--ink); stroke-width: 2; }
++.grafik .g-klik:hover .g-hit, .grafik .g-klik:focus-visible .g-hit { fill: rgba(63, 111, 181, .08); }
++.grafik .g-klik:hover text { fill: var(--ink); }
++
++/* ---------- Panel samping (drawer) ---------- */
++dialog.drawer {
++  width: min(780px, 100vw); max-width: 100vw; height: 100vh; max-height: 100vh;
++  margin: 0 0 0 auto; border-radius: var(--radius-l) 0 0 var(--radius-l); overflow: hidden;
++}
++dialog.drawer[open] { display: flex; flex-direction: column; animation: drawer-masuk .22s ease; }
++@keyframes drawer-masuk { from { transform: translateX(36px); opacity: 0; } to { transform: none; opacity: 1; } }
++.drawer-kepala { flex: none; padding: 14px 22px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
++.drawer-baris { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
++.drawer-jejak { min-width: 0; }
++.drawer-jejak .crumbs { display: flex; font-size: .84rem; }
++.crumb-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--ink-2); cursor: pointer; }
++.crumb-btn:hover { color: var(--primary-d); text-decoration: underline; }
++.drawer-judul { margin: 6px 0 2px; font-size: 1.25rem; overflow-wrap: anywhere; }
++.drawer-sub { color: var(--ink-2); }
++.drawer-aksi { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
++.drawer-periode { margin-left: auto; }
++.drawer-saring { flex: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 22px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
++.drawer-saring .input-ikon { flex: 1 1 200px; max-width: 320px; }
++.drawer-saring select { width: auto; min-width: 170px; }
++.drawer-isi { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 30px; }
++
++.drill-seksi + .drill-seksi { margin-top: 22px; }
++.drill-seksi > h3 { margin-bottom: 8px; font-size: .95rem; }
++.drill-metrik { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
++.drill-metrik > div { padding: 9px 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-s); }
++.drill-metrik span { display: block; font-size: .76rem; color: var(--ink-2); }
++.drill-metrik b { display: block; font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; }
++.drill-tabel { border: 1px solid var(--line); border-radius: var(--radius); overflow: auto; }
++.drill-tabel table { font-size: .86rem; }
++.drill-tabel th, .drill-tabel td { padding: 7px 10px; }
++.drill-muat { display: flex; align-items: center; gap: 12px; padding: 34px 6px; color: var(--ink-2); }
++.putar { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--primary-soft); border-top-color: var(--primary); animation: putar .8s linear infinite; }
++@keyframes putar { to { transform: rotate(360deg); } }
++.drill-kosong { padding: 28px 12px; text-align: center; color: var(--ink-2); }
++.drill-kosong .btn { margin-top: 10px; }
++.drill-lencana { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
++.drill-rumus { font-size: .86rem; color: var(--ink-2); }
++.drill-rumus code { padding: 1px 6px; background: var(--primary-faint); border-radius: 4px; font-size: .84rem; color: var(--ink); }
++.drill-dl { margin: 0; }
++.daftar .teks > .kecil { display: block; }
++.drill-dl dt, .drill-dl dd { padding: 5px 0; border-bottom: 1px dashed var(--line); }
++
++.komposisi { display: flex; height: 14px; border-radius: 999px; overflow: hidden; background: var(--primary-faint); }
++.komposisi i { display: block; height: 100%; background: var(--c); }
++.komposisi i + i { border-left: 2px solid var(--surface); }
++.komposisi-legenda { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: .82rem; color: var(--ink-2); }
++.komposisi-legenda i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--c); }
++
++.catatan-daftar { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
++.catatan-daftar li { padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--primary-faint); font-size: .9rem; }
++.catatan-daftar li.warn { background: var(--warn-soft); border-color: #ecd9a4; color: #6d470a; }
++.catatan-daftar li.bad { background: var(--bad-soft); border-color: #efc0c9; color: #8a2a3b; }
++.catatan-daftar li.ok { background: var(--ok-soft); border-color: #bfe3d3; color: #14553d; }
++tr.baris-ini td { background: color-mix(in srgb, var(--primary-soft) 55%, white); font-weight: 600; }
++
++/* ---------- What-If ---------- */
++.wi-judul { margin: 20px 0 8px; font-size: 1rem; }
++.wi-judul:first-of-type { margin-top: 0; }
++.wi-preset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
++.wi-preset .btn[aria-pressed="true"] { background: var(--primary); color: #fff; border-color: var(--primary); }
++.wi-bobot { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px 28px; }
++.wi-baris { display: grid; gap: 6px; }
++.wi-baris > label { line-height: 1.35; }
++.wi-kontrol { display: flex; align-items: center; gap: 12px; }
++.wi-kontrol input[type="range"] { flex: 1; min-width: 0; accent-color: var(--primary); }
++.wi-kontrol .sim-isian { width: 108px; flex: none; }
++.wi-info { color: var(--ink-3); }
++.wi-total { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); }
++.wi-form-ubah { display: grid; grid-template-columns: minmax(190px, 1.6fr) minmax(170px, 1.2fr) minmax(150px, 1fr) minmax(130px, .9fr) auto; gap: 0 14px; align-items: start; }
++.wi-tambah { align-self: end; }
++.wi-pesan { min-height: 1.4em; margin: 0 0 6px; color: var(--bad); }
++.wi-pesan.ok { color: var(--ok); }
++.wi-chip-daftar { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
++.wi-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px 4px 12px; border-radius: 999px; background: var(--primary-faint); border: 1px solid var(--line-strong); font-size: .84rem; }
++.wi-chip button { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ink-2); cursor: pointer; }
++.wi-chip button:hover { background: var(--bad-soft); color: var(--bad); }
++.wi-hasil { margin-top: 4px; border-top: 1px solid var(--line); }
++.wi-hasil[aria-busy="true"] .tabel-bungkus { opacity: .55; transition: opacity .15s; }
++.wi-ringkas { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 14px 22px; }
++.wi-hasil .toolbar { border-top: 1px solid var(--line); }
++#wi-tabel .sim-awal { border-left: 1px solid var(--line-strong); }
++#wi-tabel tr.wi-diubah td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
++#wi-tabel tr.klik { cursor: pointer; }
++.delta-naik { color: var(--ok); font-weight: 600; }
++.delta-turun { color: var(--bad); font-weight: 600; }
++.delta-tetap { color: var(--ink-3); }
++.kat-ubah { white-space: nowrap; font-size: .82rem; }
++.wi-aksi { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); background: var(--surface-2); border-radius: 0 0 var(--radius-l) var(--radius-l); }
++.wi-aksi-ket { margin-right: auto; }
++
++@media (max-width: 1100px) {
++  .wi-form-ubah { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++  .wi-tambah { align-self: start; }
++}
++@media (max-width: 720px) {
++  dialog.drawer { border-radius: 0; }
++  .drawer-kepala, .drawer-saring, .drawer-isi { padding-left: 16px; padding-right: 16px; }
++  .drawer-saring .input-ikon, .drawer-saring select { max-width: none; flex: 1 1 100%; width: 100%; }
++  .wi-bobot { grid-template-columns: minmax(0, 1fr); }
++  .wi-form-ubah { grid-template-columns: minmax(0, 1fr); }
++  .wi-ringkas { padding: 12px 16px; }
++  .wi-aksi { padding: 12px 16px; }
++  .wi-aksi-ket { flex-basis: 100%; }
++  .stat-telusur { display: none; }
++}
++@media print {
++  dialog.drawer, #whatif .wi-aksi, .wi-preset { display: none !important; }
++}
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/static/js/app.js /home/claude/proj/apotek_nurani_farma/static/js/app.js
+--- /home/claude/orig/apotek_nurani_farma/static/js/app.js	2026-12-01 23:06:56.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/static/js/app.js	2026-12-03 05:02:01.869372011 +0000
+@@ -37,6 +37,36 @@
+     });
+   }
+ 
++  function ambilJson(url) {
++    return fetch(url, {
++      method: "GET",
++      credentials: "same-origin",
++      headers: { "Accept": "application/json" }
++    }).then(function (r) {
++      return r.json().catch(function () { return {}; }).then(function (data) {
++        if (!r.ok) throw new Error(data.error || ("Permintaan gagal (" + r.status + ")"));
++        return data;
++      });
++    });
++  }
++
++  /* Pembuat elemen DOM yang aman (teks selalu lewat textContent, tidak pernah innerHTML).
++     el("div", {class: "x", "data-a": 1}, ["teks", elemenAnak, null]) */
++  function el(tag, attrs, anak) {
++    var e = document.createElement(tag);
++    for (var k in (attrs || {})) {
++      if (!Object.prototype.hasOwnProperty.call(attrs, k) || attrs[k] == null || attrs[k] === false) continue;
++      if (k === "class") e.className = attrs[k];
++      else if (k === "teks") e.textContent = attrs[k];
++      else e.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
++    }
++    [].concat(anak == null ? [] : anak).forEach(function (a) {
++      if (a == null || a === false) return;
++      e.appendChild(typeof a === "object" ? a : document.createTextNode(String(a)));
++    });
++    return e;
++  }
++
+   function tunda(fn, ms) {
+     var t;
+     return function () {
+@@ -141,6 +171,15 @@
+     });
+   });
+ 
++  /* Dialog konfirmasi dari skrip: SPK.konfirmasi({pesan, judul, tombol, bahaya}, saatYa) */
++  function konfirmasi(opsi, saatYa) {
++    var peta = {
++      "data-konfirmasi": opsi.pesan, "data-konfirmasi-judul": opsi.judul,
++      "data-konfirmasi-tombol": opsi.tombol, "data-konfirmasi-bahaya": opsi.bahaya ? "1" : null
++    };
++    tanya({ getAttribute: function (n) { return peta[n] == null ? null : peta[n]; } }, saatYa);
++  }
++
+   /* ------------------------------------------------------------------
+      Modal umum: [data-modal-buka="id"], [data-modal-tutup]
+      Pengisian formulir edit: atribut data-isi-* pada tombol pembuka
+@@ -288,7 +327,18 @@
+       var y = atas + i * baris;
+       var lebar = Math.max(0, (nilai[i] / maks) * (W - kiri - kanan));
+       var g = s("g", {});
++      if (data.kunci && data.kunci[i] != null) {   // dapat diklik: ditangani skrip drill down via [data-drill]
++        g.setAttribute("class", "g-klik");
++        g.setAttribute("data-drill", opsi.klik || "obat");
++        g.setAttribute("data-kunci", data.kunci[i]);
++        g.setAttribute("tabindex", "0");
++        g.setAttribute("role", "button");
++        g.setAttribute("aria-label", "Telusuri " + lb + ": " + angka(nilai[i], des));
++      }
+       g.appendChild(s("title", {}, lb + ": " + angka(nilai[i], des)));
++      if (data.kunci && data.kunci[i] != null) {   // area klik selebar satu baris
++        g.appendChild(s("rect", { "class": "g-hit", x: 0, y: y, width: W, height: baris, rx: 6, fill: "transparent" }));
++      }
+       g.appendChild(s("text", { x: kiri - 10, y: y + baris / 2 + 4, "text-anchor": "end" }, potong(lb, opsi.potong || 26)));
+       g.appendChild(s("rect", { "class": "g-batang", x: kiri, y: y + 5, width: lebar, height: baris - 10, rx: 4 }));
+       g.appendChild(s("text", { "class": "g-nilai", x: kiri + lebar + 8, y: y + baris / 2 + 4 }, angka(nilai[i], des)));
+@@ -374,6 +424,10 @@
+   window.SPK = {
+     angka: angka,
+     kirimJson: kirimJson,
++    ambilJson: ambilJson,
++    konfirmasi: konfirmasi,
++    el: el,
++    kosongkan: kosongkan,
+     tunda: tunda,
+     csrf: csrf,
+     grafik: { batangH: batangH, garis: garis, mulai: mulaiGrafik }
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/static/js/dashboard_drill.js /home/claude/proj/apotek_nurani_farma/static/js/dashboard_drill.js
+--- /home/claude/orig/apotek_nurani_farma/static/js/dashboard_drill.js	1970-01-01 00:00:00.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/static/js/dashboard_drill.js	2026-12-03 05:03:44.164626539 +0000
+@@ -0,0 +1,500 @@
++/* Dashboard - Drill Down bertingkat (hanya-baca).
++
++   Level 1  Ringkasan : kartu KPI, batang grafik, baris peringkat, kelompok prioritas  -> elemen [data-drill]
++   Level 2  Menengah  : kpi | kategori | kriteria  (daftar obat + rincian kriteria & skor AHP-SAW)
++   Level 3  Detail    : obat (atribut, rincian skor, status/catatan, riwayat)
++
++   Data diambil dari GET /api/dashboard/drill?jenis=...&kunci=...&periode=...
++   Semua teks dari server disisipkan lewat textContent (SPK.el), tidak pernah innerHTML.
++   Bergantung pada app.js (window.SPK). Tanpa JavaScript, halaman dashboard tetap utuh. */
++(function () {
++  "use strict";
++
++  var dlg = document.getElementById("dlg-drill");
++  if (!dlg || !window.SPK) return;
++
++  var E = SPK.el;
++  var URL_API = dlg.getAttribute("data-url");
++  var URL_DATA_OBAT = dlg.getAttribute("data-url-data-obat");
++  var PERIODE = dlg.getAttribute("data-periode");
++
++  var elJejak = document.getElementById("drill-jejak");
++  var elJudul = document.getElementById("drill-judul");
++  var elSub = document.getElementById("drill-sub");
++  var elIsi = document.getElementById("drill-isi");
++  var elSaring = document.getElementById("drill-saring");
++  var elCari = document.getElementById("drill-cari");
++  var elKat = document.getElementById("drill-kat");
++  var elHitung = document.getElementById("drill-hitung");
++  var elPeriode = document.getElementById("drill-periode");
++  var btnKembali = document.getElementById("drill-kembali");
++  var btnReset = document.getElementById("drill-reset");
++
++  var JENIS_DAFTAR = { kpi: 1, kategori: 1, kriteria: 1 };   // level yang berisi daftar obat (bisa disaring)
++  var LABEL_KPI = { obat: "Jumlah obat", omset: "Omset/tahun", laba: "Laba/tahun", stok: "Stok habis/minus" };
++
++  var tumpukan = [];   // langkah: {jenis, kunci, label, data, galat, memuat, filter:{q, kat}}
++
++  /* ------------------------------------------------------------------
++     Format & pembuat sel
++     ------------------------------------------------------------------ */
++  function ang(x, d) { return SPK.angka(x, d == null ? 0 : d); }
++  function rp(x) { return "Rp " + ang(x, 0); }
++  function pct(fraksi, d) { return ang(Number(fraksi) * 100, d == null ? 2 : d) + "%"; }
++  function nilai(x) { return Number.isInteger(Number(x)) ? ang(x, 0) : ang(x, 2); }
++  function bertanda(x, d) { var n = Number(x); return (n > 0 ? "+" : "") + ang(n, d); }
++
++  function sel(isi, kelas, nilaiUrut) {
++    var td = E("td", { "class": kelas || null, "data-nilai": nilaiUrut != null ? nilaiUrut : null });
++    [].concat(isi == null ? [] : isi).forEach(function (a) {
++      if (a == null || a === false) return;
++      td.appendChild(typeof a === "object" ? a : document.createTextNode(String(a)));
++    });
++    return td;
++  }
++  function kepala(teks, kelas, urut) {
++    var th = E("th", { "class": ((kelas || "") + (urut ? " urut" : "")).trim() || null, teks: teks,
++                       "data-urut": urut || null, tabindex: urut ? "0" : null });
++    return th;
++  }
++  function lencanaKategori(k) {
++    if (!k) return E("span", { "class": "muted", teks: "–" });
++    var kelas = k === "Prioritas Tinggi" ? "badge badge-ok" : (k === "Prioritas Rendah" ? "badge badge-abu" : "badge");
++    return E("span", { "class": kelas, teks: String(k).replace("Prioritas ", "") });
++  }
++  function lencanaTipe(t) {
++    return E("span", { "class": "badge " + (t === "Benefit" ? "badge-ok" : "badge-warn"), teks: t });
++  }
++  function tautanDrill(teks, jenis, kunci, kelas) {
++    return E("button", { type: "button", "class": "crumb-btn " + (kelas || ""), "data-drill": jenis,
++                         "data-kunci": kunci, teks: teks });
++  }
++  function bungkusTabel(tabel) { return E("div", { "class": "drill-tabel" }, [tabel]); }
++  function seksi(judul, isi) { return E("section", { "class": "drill-seksi" }, [judul ? E("h3", { teks: judul }) : null].concat(isi)); }
++  function blokMetrik(pasang) {
++    return E("div", { "class": "drill-metrik" }, pasang.map(function (p) {
++      return E("div", {}, [E("span", { teks: p[0] }), E("b", { teks: p[1] })]);
++    }));
++  }
++  function barisKosong(teks, tombol) {
++    return E("div", { "class": "drill-kosong" }, [E("p", { "class": "mb-0", teks: teks }), tombol || null]);
++  }
++
++  /* ------------------------------------------------------------------
++     Pengambilan data
++     ------------------------------------------------------------------ */
++  function labelAwal(jenis, kunci) {
++    if (jenis === "kpi") return LABEL_KPI[kunci] || "Ringkasan";
++    if (jenis === "obat") return "Detail obat";
++    return String(kunci);
++  }
++
++  function muat(langkah) {
++    langkah.memuat = true;
++    langkah.galat = null;
++    var url = URL_API + "?jenis=" + encodeURIComponent(langkah.jenis) + "&kunci=" + encodeURIComponent(langkah.kunci) +
++              "&periode=" + encodeURIComponent(PERIODE);
++    SPK.ambilJson(url).then(function (d) {
++      langkah.data = d;
++      langkah.label = d.judul || d.nama || langkah.label;
++      langkah.memuat = false;
++    }).catch(function (err) {
++      langkah.memuat = false;
++      langkah.galat = (err && err.message) || "Data tidak dapat dimuat.";
++    }).then(function () {
++      if (atas() === langkah) render(true);     // hanya gambar ulang bila langkah ini masih yang teratas
++    });
++  }
++
++  function atas() { return tumpukan.length ? tumpukan[tumpukan.length - 1] : null; }
++
++  function buka(jenis, kunci, dariPanel) {
++    if (!jenis || kunci == null || kunci === "") return;
++    if (!dariPanel) tumpukan = [];
++    var a = atas();
++    if (a && a.jenis === jenis && String(a.kunci) === String(kunci)) return;   // sudah di level ini
++    var langkah = { jenis: jenis, kunci: String(kunci), label: labelAwal(jenis, kunci), data: null,
++                    galat: null, memuat: false, filter: { q: "", kat: "" } };
++    tumpukan.push(langkah);
++    muat(langkah);
++    render(true);
++    if (!dlg.open) dlg.showModal();
++  }
++
++  /* ------------------------------------------------------------------
++     Kerangka panel: jejak, judul, tombol, penyaring
++     ------------------------------------------------------------------ */
++  function gambarJejak() {
++    SPK.kosongkan(elJejak);
++    var akar = E("li", {}, [E("button", { type: "button", "class": "crumb-btn", "data-drill-tutup": "1", teks: "Dashboard" })]);
++    elJejak.appendChild(akar);
++    tumpukan.forEach(function (l, i) {
++      var terakhir = i === tumpukan.length - 1;
++      var li = E("li", {});
++      if (terakhir) li.appendChild(E("span", { "aria-current": "page", teks: l.label }));
++      else li.appendChild(E("button", { type: "button", "class": "crumb-btn", "data-drill-ke": i, teks: l.label }));
++      elJejak.appendChild(li);
++    });
++  }
++
++  function render(fokus) {
++    var l = atas();
++    if (!l) return;
++    gambarJejak();
++    btnKembali.textContent = tumpukan.length > 1 ? "← Kembali" : "Tutup";
++    elJudul.textContent = l.data ? (l.data.judul || l.data.nama || l.label) : l.label;
++    elSub.textContent = "";
++    elPeriode.textContent = l.data && l.data.periode ? "Periode: " + l.data.periode.nama : "";
++    elIsi.setAttribute("aria-busy", l.memuat ? "true" : "false");
++    SPK.kosongkan(elIsi);
++    elSaring.classList.add("hidden");
++
++    if (l.memuat || (!l.data && !l.galat)) {
++      elIsi.appendChild(E("div", { "class": "drill-muat", role: "status" }, [E("span", { "class": "putar" }), "Memuat rincian…"]));
++    } else if (l.galat) {
++      var ulang = E("button", { type: "button", "class": "btn btn-s btn-sekunder", id: "drill-ulang", teks: "Coba lagi" });
++      elIsi.appendChild(E("div", { "class": "catatan bad", role: "alert" }, [E("strong", { teks: "Rincian belum dapat ditampilkan. " }), l.galat]));
++      elIsi.appendChild(E("p", { "class": "mt-2" }, [ulang]));
++    } else {
++      var d = l.data;
++      var view = { kpi: viewKpi, kategori: viewKategori, kriteria: viewKriteria, obat: viewObat }[l.jenis];
++      if (view) elIsi.appendChild(view(d, l));
++      if (JENIS_DAFTAR[l.jenis] && d.obat && d.obat.length) {
++        elSaring.classList.remove("hidden");
++        elKat.classList.toggle("hidden", l.jenis === "kategori" || (l.jenis === "kpi" && !d.ada_peringkat));
++        elCari.value = l.filter.q;
++        elKat.value = l.filter.kat;
++        terapkanFilter();
++      }
++    }
++    elIsi.scrollTop = 0;
++    if (fokus && !l.memuat) { elJudul.setAttribute("tabindex", "-1"); elJudul.focus({ preventScroll: true }); }
++  }
++
++  function terapkanFilter() {
++    var l = atas();
++    var tbody = elIsi.querySelector("tbody[data-filter]");
++    if (!l || !tbody) { elHitung.textContent = ""; return; }
++    var q = l.filter.q.trim().toLowerCase(), kat = l.filter.kat;
++    var baris = [].slice.call(tbody.children), tampil = 0;
++    baris.forEach(function (tr) {
++      var ok = (!q || (tr.getAttribute("data-nama") || "").indexOf(q) >= 0) &&
++               (!kat || tr.getAttribute("data-kat") === kat);
++      tr.hidden = !ok;
++      if (ok) tampil++;
++    });
++    var kosong = elIsi.querySelector("[data-filter-kosong]");
++    if (kosong) kosong.hidden = tampil > 0;
++    elHitung.textContent = (q || kat) ? "Menampilkan " + ang(tampil) + " dari " + ang(baris.length) + " obat"
++                                      : ang(baris.length) + " obat";
++  }
++
++  function kosongFilter() {
++    return E("div", { "class": "drill-kosong", "data-filter-kosong": "1", hidden: true }, [
++      E("p", { "class": "mb-0", teks: "Tidak ada obat yang cocok dengan pencarian atau filter." }),
++      E("button", { type: "button", "class": "btn btn-s btn-sekunder", "data-drill-hapus-filter": "1", teks: "Hapus filter" })
++    ]);
++  }
++
++  /* ------------------------------------------------------------------
++     Level menengah: KPI
++     ------------------------------------------------------------------ */
++  function viewKpi(d) {
++    var f = document.createDocumentFragment();
++    elSub.textContent = d.sub || "";
++    var m = [["Jumlah obat", ang(d.jumlah)]];
++    if (d.total != null) m.push(["Total " + d.metrik_label.toLowerCase(), rp(d.total)]);
++    (d.ringkas || []).forEach(function (r) { m.push([r.label, ang(r.jumlah)]); });
++    f.appendChild(seksi(null, [blokMetrik(m)]));
++    if (!d.obat.length) {
++      f.appendChild(seksi(null, [barisKosong(d.kunci === "stok" ? "Tidak ada obat dengan stok habis atau minus."
++                                                                  : "Belum ada data obat pada periode ini.")]));
++      return f;
++    }
++    var punyaPorsi = d.obat.some(function (o) { return o.porsi != null; });
++    var punyaPeringkat = d.ada_peringkat;
++    var tr = E("tr", {}, [kepala("No", "tengah", "angka"), kepala("Nama obat", null, "teks"), kepala(d.metrik_label, d.metrik_tipe === "teks" ? null : "angka", d.metrik_tipe === "teks" ? "teks" : "angka")]);
++    if (punyaPorsi) tr.appendChild(kepala("Porsi", "angka", "angka"));
++    if (punyaPeringkat) { tr.appendChild(kepala("Peringkat", "tengah", "angka")); tr.appendChild(kepala("Kategori")); }
++    var tbody = E("tbody", { "data-filter": "1" });
++    d.obat.forEach(function (o) {
++      var baris = E("tr", { "class": "klik", tabindex: "0", "data-drill": "obat", "data-kunci": o.id,
++                            "data-nama": String(o.nama || "").toLowerCase(), "data-kat": o.kategori || "",
++                            "aria-label": "Telusuri " + o.nama });
++      baris.appendChild(sel(o.no, "tengah", o.no));
++      baris.appendChild(sel([o.nama, o.satuan ? E("span", { "class": "sub", teks: o.satuan }) : null], "nama-sel", String(o.nama || "").toLowerCase()));
++      if (d.metrik_tipe === "teks") baris.appendChild(sel(o.metrik_teks || "–"));
++      else baris.appendChild(sel(d.metrik_tipe === "rp" ? rp(o.metrik) : nilai(o.metrik), "angka", o.metrik));
++      if (punyaPorsi) baris.appendChild(sel(o.porsi != null ? pct(o.porsi, 1) : "–", "angka", o.porsi != null ? o.porsi : -1));
++      if (punyaPeringkat) {
++        baris.appendChild(sel(o.peringkat != null ? o.peringkat : "–", "tengah", o.peringkat != null ? o.peringkat : 1e9));
++        baris.appendChild(sel(lencanaKategori(o.kategori)));
++      }
++      tbody.appendChild(baris);
++    });
++    f.appendChild(seksi("Daftar obat", [bungkusTabel(E("table", {}, [E("thead", {}, [tr]), tbody])), kosongFilter()]));
++    return f;
++  }
++
++  /* ------------------------------------------------------------------
++     Level menengah: kategori prioritas
++     ------------------------------------------------------------------ */
++  function viewKategori(d) {
++    var f = document.createDocumentFragment();
++    elSub.textContent = d.rekomendasi || "";
++    f.appendChild(seksi(null, [blokMetrik([
++      ["Jumlah obat", ang(d.jumlah) + " dari " + ang(d.total) + " (" + ang(d.persen_dari_total, 1) + "%)"],
++      ["Rentang peringkat", d.jumlah ? "#" + d.peringkat_awal + " – #" + d.peringkat_akhir : "–"],
++      ["Skor V rata-rata", ang(d.skor_rata2, 4)],
++      ["Skor V maks / min", ang(d.skor_maks, 4) + " / " + ang(d.skor_min, 4)]
++    ])]));
++    if (!d.jumlah) {
++      f.appendChild(seksi(null, [barisKosong("Belum ada obat pada kelompok ini.")]));
++      return f;
++    }
++    var grafik = E("div", { "class": "grafik" });
++    f.appendChild(seksi("Kontribusi rata-rata tiap kriteria terhadap skor", [
++      E("p", { "class": "kecil", teks: "Rata-rata bobot × nilai ternormalisasi (w × r) pada kelompok ini. Klik batang untuk menelusuri kriteria." }),
++      grafik
++    ]));
++    SPK.grafik.batangH(grafik, {
++      label: d.komponen.map(function (k) { return k.kode + " · " + k.nama + " (" + ang(k.bobot_persen, 1) + "%)"; }),
++      nilai: d.komponen.map(function (k) { return k.rata_kontribusi; }),
++      kunci: d.komponen.map(function (k) { return k.kode; })
++    }, { desimal: 4, lebar: 700, kiri: 250, potong: 36, tinggiBaris: 32, klik: "kriteria", judul: "Kontribusi rata-rata per kriteria" });
++
++    var tr = E("tr", {}, [kepala("#", "tengah", "angka"), kepala("Nama obat", null, "teks"), kepala("Skor V", "angka", "angka")]);
++    d.komponen.forEach(function (k) { tr.appendChild(E("th", { "class": "angka", title: k.nama, teks: k.kode })); });
++    tr.appendChild(kepala("Kuat / lemah", "tengah"));
++    var tbody = E("tbody", { "data-filter": "1" });
++    d.obat.forEach(function (o) {
++      var b = E("tr", { "class": "klik", tabindex: "0", "data-drill": "obat", "data-kunci": o.id,
++                        "data-nama": String(o.nama || "").toLowerCase(), "data-kat": o.kategori, "aria-label": "Telusuri " + o.nama });
++      b.appendChild(sel(E("strong", { teks: o.peringkat }), "tengah", o.peringkat));
++      b.appendChild(sel([o.nama, o.satuan ? E("span", { "class": "sub", teks: o.satuan }) : null], "nama-sel", String(o.nama || "").toLowerCase()));
++      b.appendChild(sel(ang(o.skor, 4), "angka", o.skor));
++      o.terbobot.forEach(function (v) { b.appendChild(sel(ang(v, 4), "angka")); });
++      b.appendChild(sel([E("span", { "class": "badge badge-ok", teks: o.faktor_kuat }), " ", E("span", { "class": "badge badge-warn", teks: o.faktor_lemah })], "tengah nowrap"));
++      tbody.appendChild(b);
++    });
++    f.appendChild(seksi("Obat pada kelompok ini", [bungkusTabel(E("table", {}, [E("thead", {}, [tr]), tbody])), kosongFilter()]));
++    return f;
++  }
++
++  /* ------------------------------------------------------------------
++     Level menengah: kriteria
++     ------------------------------------------------------------------ */
++  function viewKriteria(d) {
++    var f = document.createDocumentFragment();
++    var st = d.statistik;
++    elSub.textContent = d.sumber || "";
++    f.appendChild(E("div", { "class": "drill-lencana" }, [
++      lencanaTipe(d.tipe), E("span", { "class": "badge", teks: d.atribut_label }),
++      E("span", { "class": "pill tanpa-titik", teks: "Bobot AHP " + ang(d.bobot_persen, 2) + "%" })
++    ]));
++    f.appendChild(seksi(null, [blokMetrik([
++      ["Nilai maksimum", nilai(st.maks)], ["Nilai minimum", nilai(st.min)], ["Rata-rata nilai", nilai(st.rata2)],
++      ["Total kontribusi", ang(st.total_kontribusi, 4) + " (" + ang(st.porsi_skor_total * 100, 1) + "% dari seluruh skor)"]
++    ])]));
++    var acuan = d.tipe === "Benefit"
++      ? "x maks = " + nilai(d.acuan.maks)
++      : "x min (positif) = " + (d.acuan.min_positif == null ? "–" : nilai(d.acuan.min_positif));
++    f.appendChild(seksi("Aturan normalisasi SAW", [E("p", { "class": "drill-rumus mb-0" }, [
++      E("code", { teks: d.aturan }), "  ·  " + acuan + "  ·  kontribusi = bobot × r"
++    ])]));
++    if (d.alasan) f.appendChild(seksi("Alasan penilaian AHP", [E("p", { "class": "interpretasi mb-0", teks: d.alasan })]));
++
++    var tr = E("tr", {}, [kepala("#", "tengah", "angka"), kepala("Nama obat", null, "teks"), kepala("Nilai x", "angka", "angka"),
++                          kepala("r", "angka", "angka"), kepala("Kontribusi", "angka", "angka"),
++                          kepala("Skor V", "angka", "angka"), kepala("Peringkat", "tengah", "angka"), kepala("Kategori")]);
++    var tbody = E("tbody", { "data-filter": "1" });
++    d.obat.forEach(function (o) {
++      var b = E("tr", { "class": "klik", tabindex: "0", "data-drill": "obat", "data-kunci": o.id,
++                        "data-nama": String(o.nama || "").toLowerCase(), "data-kat": o.kategori, "aria-label": "Telusuri " + o.nama });
++      b.appendChild(sel(o.peringkat_kriteria, "tengah", o.peringkat_kriteria));
++      b.appendChild(sel([o.nama, o.satuan ? E("span", { "class": "sub", teks: o.satuan }) : null], "nama-sel", String(o.nama || "").toLowerCase()));
++      b.appendChild(sel(nilai(o.nilai), "angka", o.nilai));
++      b.appendChild(sel(ang(o.r, 4), "angka", o.r));
++      b.appendChild(sel(ang(o.kontribusi, 4), "angka", o.kontribusi));
++      b.appendChild(sel(ang(o.skor, 4), "angka", o.skor));
++      b.appendChild(sel(o.peringkat, "tengah", o.peringkat));
++      b.appendChild(sel(lencanaKategori(o.kategori)));
++      tbody.appendChild(b);
++    });
++    f.appendChild(seksi("Kontribusi tiap obat (urut dari terbesar)", [bungkusTabel(E("table", {}, [E("thead", {}, [tr]), tbody])), kosongFilter()]));
++    return f;
++  }
++
++  /* ------------------------------------------------------------------
++     Level detail: obat
++     ------------------------------------------------------------------ */
++  function nilaiAtribut(a) {
++    if (a.tipe === "rp") return rp(a.nilai);
++    if (a.tipe === "angka") return nilai(a.nilai);
++    return String(a.nilai);
++  }
++
++  function viewObat(d) {
++    var f = document.createDocumentFragment();
++    var s = d.skor;
++    elSub.textContent = (d.satuan ? d.satuan + " · " : "") + "No. " + d.no + " · " + d.sumber_label;
++
++    if (s) {
++      f.appendChild(E("div", { "class": "drill-lencana" }, [
++        lencanaKategori(s.kategori), E("span", { "class": "pill tanpa-titik", teks: "Peringkat " + s.peringkat + " dari " + s.total }),
++        E("span", { "class": "badge", teks: d.sumber_label })
++      ]));
++      f.appendChild(seksi(null, [blokMetrik([
++        ["Skor preferensi V", ang(s.skor, 4)], ["Peringkat", "#" + s.peringkat + " / " + s.total],
++        ["Kategori", s.kategori], ["Faktor kuat / lemah", s.faktor_kuat + " / " + s.faktor_lemah]
++      ]), E("p", { "class": "interpretasi mt-1 mb-0" }, [E("b", { teks: "Rekomendasi: " }), s.rekomendasi])]));
++
++      // komposisi skor
++      var bar = E("div", { "class": "komposisi", role: "img",
++                           "aria-label": "Komposisi skor: " + s.komponen.map(function (k) { return k.kode + " " + pct(k.porsi, 1); }).join(", ") });
++      var legenda = E("div", { "class": "komposisi-legenda" });
++      s.komponen.forEach(function (k, j) {
++        var kelas = "seri-" + ((j % 6) + 1);
++        bar.appendChild(E("i", { "class": kelas, style: "width:" + (k.porsi * 100).toFixed(3) + "%", title: k.kode + ": " + pct(k.porsi, 1) }));
++        legenda.appendChild(E("span", { "class": kelas }, [E("i"), k.kode + " " + pct(k.porsi, 1)]));
++      });
++      f.appendChild(seksi("Komposisi skor", [bar, legenda]));
++
++      // rincian perhitungan
++      var tr = E("tr", {}, [kepala("Kriteria"), kepala("Nilai x", "angka"), kepala("Aturan r"), kepala("r", "angka"),
++                            kepala("Bobot w", "angka"), kepala("w × r", "angka"), kepala("Porsi", "angka"), kepala("Urutan", "tengah")]);
++      var tbody = E("tbody");
++      s.komponen.forEach(function (k) {
++        var b = E("tr", { "class": "klik", tabindex: "0", "data-drill": "kriteria", "data-kunci": k.kode, "aria-label": "Telusuri kriteria " + k.kode });
++        b.appendChild(sel([E("strong", { teks: k.kode }), " · " + k.nama + " ", lencanaTipe(k.tipe)]));
++        b.appendChild(sel(nilai(k.x), "angka"));
++        b.appendChild(sel(E("span", { "class": "kecil nowrap", title: k.acuan == null ? "" : "Acuan: " + nilai(k.acuan), teks: k.aturan })));
++        b.appendChild(sel(ang(k.r, 4), "angka"));
++        b.appendChild(sel(ang(k.bobot, 4), "angka"));
++        b.appendChild(sel(ang(k.kontribusi, 4), "angka"));
++        b.appendChild(sel(pct(k.porsi, 1), "angka"));
++        b.appendChild(sel("#" + k.peringkat_kontribusi, "tengah"));
++        tbody.appendChild(b);
++      });
++      var tfoot = E("tfoot", {}, [E("tr", {}, [E("td", { colspan: 5, teks: "Skor preferensi V = Σ (w × r)" }),
++                                                E("td", { "class": "angka", teks: ang(s.skor, 4) }), E("td", { "class": "angka", teks: "100%" }), E("td")])]);
++      f.appendChild(seksi("Rincian perhitungan AHP–SAW", [
++        E("p", { "class": "kecil", teks: "Klik baris untuk menelusuri kriteria. “Urutan” = posisi kontribusi obat ini di antara semua obat pada kriteria tersebut." }),
++        bungkusTabel(E("table", {}, [E("thead", {}, [tr]), tbody, tfoot]))
++      ]));
++
++      // posisi peringkat
++      var tetangga = [];
++      if (s.atas) tetangga.push(["Satu peringkat di atas", s.atas]);
++      if (s.bawah) tetangga.push(["Satu peringkat di bawah", s.bawah]);
++      if (tetangga.length) {
++        f.appendChild(seksi("Posisi peringkat", [E("ul", { "class": "daftar", style: "border:1px solid var(--line);border-radius:var(--radius)" },
++          tetangga.map(function (t) {
++            return E("li", {}, [
++              E("div", { "class": "teks" }, [E("span", { "class": "kecil", teks: t[0] }),
++                                             tautanDrill("#" + t[1].peringkat + " " + t[1].nama, "obat", t[1].id)]),
++              E("span", { "class": "kecil nowrap", teks: "selisih skor " + ang(t[1].selisih_skor, 4) })
++            ]);
++          }))]));
++      }
++    } else {
++      f.appendChild(E("div", { "class": "catatan warn mb-2", role: "status" }, [
++        E("strong", { teks: "Rincian skor belum tersedia. " }), d.galat_skor || ""
++      ]));
++    }
++
++    // data obat
++    var dl = E("dl", { "class": "dl drill-dl" });
++    d.atribut.forEach(function (a) { dl.appendChild(E("dt", { teks: a.label })); dl.appendChild(E("dd", { teks: nilaiAtribut(a) })); });
++    f.appendChild(seksi("Data obat", [dl]));
++
++    // status & catatan
++    f.appendChild(seksi("Status & catatan", [E("ul", { "class": "catatan-daftar" },
++      d.catatan.map(function (c) { return E("li", { "class": c.tingkat, teks: c.teks }); }))]));
++
++    // riwayat
++    var asal = d.riwayat.asal;
++    var dlAsal = E("dl", { "class": "dl drill-dl" });
++    function baris(k, v) { dlAsal.appendChild(E("dt", { teks: k })); dlAsal.appendChild(E("dd", { teks: v })); }
++    baris("Sumber data", asal.sumber_label);
++    baris("Dicatat pada", asal.dibuat_pada || "–");
++    if (asal.upload) {
++      baris("File unggahan", asal.upload.nama_file);
++      baris("Jenis unggahan", asal.upload.mode_label + " · " + asal.upload.status);
++      baris("Diunggah", (asal.upload.diunggah_oleh || "–") + " · " + (asal.upload.diunggah_pada || "–"));
++    } else {
++      baris("File unggahan", "Diinput manual / tidak terkait unggahan");
++    }
++    var isiRiwayat = [dlAsal];
++    var pl = d.riwayat.periode;
++    if (pl.length > 1) {
++      var trp = E("tr", {}, [kepala("Periode"), kepala("Peringkat", "tengah"), kepala("Skor V", "angka"), kepala("Kategori")]);
++      var tbp = E("tbody");
++      pl.forEach(function (r) {
++        tbp.appendChild(E("tr", { "class": r.ini ? "baris-ini" : null }, [
++          sel(r.periode + (r.ini ? " (dilihat)" : "")), sel("#" + r.peringkat + " / " + r.total, "tengah"),
++          sel(ang(r.skor, 4), "angka"), sel(lencanaKategori(r.kategori))]));
++      });
++      isiRiwayat.push(E("h3", { "class": "sub-judul", teks: "Peringkat antar periode" }));
++      isiRiwayat.push(bungkusTabel(E("table", {}, [E("thead", {}, [trp]), tbp])));
++    } else {
++      isiRiwayat.push(E("p", { "class": "kecil mb-0", teks: "Obat dengan nama ini belum tercatat pada periode lain, sehingga belum ada perbandingan peringkat antar periode." }));
++    }
++    f.appendChild(seksi("Riwayat", isiRiwayat));
++
++    // aksi lanjutan
++    var aksi = E("div", { "class": "flex gap-1 wrap" });
++    if (s && document.getElementById("whatif")) {
++      aksi.appendChild(E("button", { type: "button", "class": "btn btn-sekunder", "data-drill-whatif": d.id, teks: "Uji di What-If" }));
++    }
++    if (URL_DATA_OBAT) aksi.appendChild(E("a", { "class": "btn btn-sekunder", href: URL_DATA_OBAT, teks: "Buka Data Obat" }));
++    if (aksi.children.length) f.appendChild(seksi(null, [aksi]));
++    return f;
++  }
++
++  /* ------------------------------------------------------------------
++     Interaksi
++     ------------------------------------------------------------------ */
++  function dariElemen(t) {
++    buka(t.getAttribute("data-drill"), t.getAttribute("data-kunci"), dlg.contains(t));
++  }
++
++  document.addEventListener("click", function (e) {
++    var t = e.target.closest ? e.target.closest("[data-drill]") : null;
++    if (t) { e.preventDefault(); dariElemen(t); return; }
++    if (!dlg.contains(e.target)) return;
++    var k;
++    if ((k = e.target.closest("[data-drill-ke]"))) {
++      tumpukan.length = Number(k.getAttribute("data-drill-ke")) + 1;
++      render(true);
++    } else if (e.target.closest("[data-drill-tutup]")) {
++      dlg.close();
++    } else if (e.target.closest("[data-drill-hapus-filter]")) {
++      var l = atas(); if (l) { l.filter = { q: "", kat: "" }; elCari.value = ""; elKat.value = ""; terapkanFilter(); }
++    } else if ((k = e.target.closest("[data-drill-whatif]"))) {
++      var id = Number(k.getAttribute("data-drill-whatif"));
++      dlg.close();
++      document.dispatchEvent(new CustomEvent("whatif:pilih-obat", { detail: { id: id } }));
++    } else if (e.target.closest("#drill-ulang")) {
++      var la = atas(); if (la) { muat(la); render(false); }
++    }
++  });
++
++  document.addEventListener("keydown", function (e) {
++    if (e.key !== "Enter" && e.key !== " ") return;
++    var t = e.target;
++    if (t && t.matches && t.matches("[data-drill]")) { e.preventDefault(); dariElemen(t); }
++  });
++
++  btnKembali.addEventListener("click", function () {
++    if (tumpukan.length > 1) { tumpukan.pop(); render(true); } else { dlg.close(); }
++  });
++  btnReset.addEventListener("click", function () { dlg.close(); });
++  dlg.addEventListener("close", function () { tumpukan = []; elCari.value = ""; elKat.value = ""; });
++
++  elCari.addEventListener("input", function () { var l = atas(); if (l) { l.filter.q = elCari.value; terapkanFilter(); } });
++  elKat.addEventListener("change", function () { var l = atas(); if (l) { l.filter.kat = elKat.value; terapkanFilter(); } });
++
++  /* API kecil untuk skrip lain (mis. What-If): SPK.drill.buka("obat", 12) */
++  window.SPK.drill = { buka: function (jenis, kunci) { buka(jenis, kunci, false); } };
++})();
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/static/js/dashboard_whatif.js /home/claude/proj/apotek_nurani_farma/static/js/dashboard_whatif.js
+--- /home/claude/orig/apotek_nurani_farma/static/js/dashboard_whatif.js	1970-01-01 00:00:00.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/static/js/dashboard_whatif.js	2026-12-03 05:02:58.294313936 +0000
+@@ -0,0 +1,382 @@
++/* Dashboard - Simulasi What-If (eksploratif, TIDAK menyimpan apa pun).
++
++   Kontrol : slider/isian bobot kriteria, skenario preset, ubah nilai kriteria obat tertentu.
++   Hitung  : POST /api/dashboard/whatif  -> spk_engine.simulasi_whatif (AHP-SAW identik dengan perhitungan aktual).
++   Tampil  : peringkat & skor aktual (baseline) vs simulasi, panah perubahan, selisih skor, perubahan kategori.
++   Semua teks lewat textContent (SPK.el). Bergantung pada app.js (window.SPK). */
++(function () {
++  "use strict";
++
++  var panel = document.getElementById("whatif");
++  var dataEl = document.getElementById("data-analisis");
++  if (!panel || !dataEl || !window.SPK) return;
++
++  var A;
++  try { A = JSON.parse(dataEl.textContent); } catch (err) { return; }
++  var E = SPK.el;
++  var URL_API = panel.getAttribute("data-url");
++  var PERIODE = panel.getAttribute("data-periode");
++  var TOL = A.toleransi_total;                       // dalam poin persen (0,05)
++
++  function $(id) { return document.getElementById(id); }
++  var elStatus = $("wi-status"), elTotal = $("wi-total"), elNorm = $("wi-norm"), btnNormalkan = $("wi-normalkan");
++  var elPresetKet = $("wi-preset-ket");
++  var elObat = $("wi-obat"), elDaftarObat = $("wi-daftar-obat"), elKr = $("wi-kriteria"), elMode = $("wi-mode");
++  var elNilai = $("wi-nilai"), elNilaiLabel = $("wi-nilai-label"), elNilaiBantu = $("wi-nilai-bantu");
++  var btnTambah = $("wi-tambah"), elPesan = $("wi-ubah-pesan"), elChip = $("wi-ubah-daftar");
++  var elHasil = $("wi-hasil"), elRingkas = $("wi-ringkas"), elIsi = $("wi-isi");
++  var elCari = $("wi-cari"), elUrut = $("wi-urut"), elBerubah = $("wi-berubah"), elHitung = $("wi-hitung");
++  var btnReset = $("wi-reset"), tautPeringkat = $("wi-ke-peringkat"), tautReport = $("wi-ke-report");
++  var tombolPreset = [].slice.call(panel.querySelectorAll("[data-wi-preset]"));
++
++  var kodes = A.kodes;
++  var aktual = {};                                   // bobot aktual (persen, presisi penuh)
++  A.kriteria.forEach(function (k) { aktual[k.kode] = k.bobot_persen; });
++
++  var st = { bobot: copy(aktual), ubah: [], norm: true, preset: "aktual", hasil: null };
++  var nomor = 0;
++
++  /* obat: peta nama -> id untuk datalist; nama ganda diberi akhiran peringkat */
++  var obatPerNama = {}, obatPerId = {};
++  (function () {
++    var hitung = {};
++    A.obat.forEach(function (o) { hitung[o.nama] = (hitung[o.nama] || 0) + 1; });
++    A.obat.slice().sort(function (a, b) { return String(a.nama).localeCompare(String(b.nama), "id"); }).forEach(function (o) {
++      var teks = hitung[o.nama] > 1 ? o.nama + " (#" + o.peringkat + ")" : o.nama;
++      obatPerNama[teks.toLowerCase()] = o;
++      obatPerId[o.id] = o;
++      elDaftarObat.appendChild(E("option", { value: teks, label: "Peringkat " + o.peringkat }));
++    });
++  })();
++
++  /* ------------------------------------------------------------------
++     Util
++     ------------------------------------------------------------------ */
++  function copy(o) { var r = {}; for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) r[k] = o[k]; return r; }
++  function ang(x, d) { return SPK.angka(x, d == null ? 0 : d); }
++  function nilai(x) { return Number.isInteger(Number(x)) ? ang(x, 0) : ang(x, 2); }
++  function baca(teks) {
++    var s = String(teks == null ? "" : teks).trim().replace(",", ".");
++    if (s === "") return null;
++    var v = Number(s);
++    return isFinite(v) ? v : null;
++  }
++  function total() { return kodes.reduce(function (a, k) { return a + st.bobot[k]; }, 0); }
++  function efektif() {
++    var t = total(), n = kodes.length, out = {};
++    kodes.forEach(function (k) { out[k] = st.norm ? (t > 0 ? st.bobot[k] / t * 100 : 100 / n) : st.bobot[k]; });
++    return out;
++  }
++  function totalValid() { return Math.abs(total() - 100) <= TOL; }
++  function modifikasi() {
++    return st.ubah.length > 0 || kodes.some(function (k) { return Math.abs(st.bobot[k] - aktual[k]) > 1e-9; }) || !st.norm;
++  }
++
++  /* ------------------------------------------------------------------
++     Bobot: tampilan input, indikator total, preset
++     ------------------------------------------------------------------ */
++  function tulisInput(kecuali) {
++    kodes.forEach(function (k) {
++      var r = $("wi-r-" + k), n = $("wi-n-" + k);
++      var v = st.bobot[k];
++      if (kecuali !== "r:" + k) r.value = Math.max(0, Math.min(100, v));
++      if (kecuali !== "n:" + k) n.value = String(Math.round(v * 100) / 100).replace(".", ",");
++    });
++  }
++
++  function perbaruiIndikator() {
++    var t = total(), valid = totalValid();
++    var kelas = "pill ", teks;
++    if (valid) { kelas += "pill-ok"; teks = "Total bobot 100%"; }
++    else if (st.norm) { kelas += "pill-warn"; teks = "Total " + ang(t, 2) + "% → dinormalkan ke 100%"; }
++    else { kelas += "pill-bad"; teks = "Total " + ang(t, 2) + "% — harus 100%"; }
++    elTotal.className = kelas;
++    elTotal.textContent = teks;
++    btnNormalkan.classList.toggle("hidden", valid);
++    var ef = efektif();
++    kodes.forEach(function (k) {
++      var el = panel.querySelector('[data-wi-pakai="' + k + '"]');
++      if (!el) return;
++      var d = ef[k] - aktual[k];
++      var bagian = [];
++      if (st.norm && !valid) bagian.push("dipakai " + ang(ef[k], 2) + "%");
++      if (Math.abs(d) >= 0.005) bagian.push((d > 0 ? "▲ +" : "▼ ") + ang(d, 2) + " dari aktual");
++      el.textContent = bagian.length ? "→ " + bagian.join(" · ") : "";
++    });
++    // tandai preset yang cocok dengan bobot efektif saat ini
++    var cocok = null;
++    A.preset.forEach(function (p) {
++      if (!p.tersedia || cocok) return;
++      var sama = kodes.every(function (k, j) { return Math.abs(ef[k] - p.bobot_persen[j]) < 0.01; });
++      if (sama && (st.norm || valid)) cocok = p;
++    });
++    st.preset = cocok ? cocok.kunci : "kustom";
++    tombolPreset.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-wi-preset") === st.preset ? "true" : "false"); });
++    elPresetKet.textContent = cocok ? cocok.deskripsi : "Skenario kustom.";
++    perbaruiTautan();
++  }
++
++  function setBobot(daftarPersen) {
++    kodes.forEach(function (k, j) { st.bobot[k] = daftarPersen[j]; });
++    tulisInput();
++    perbaruiIndikator();
++    hitung();
++  }
++
++  /* Tautan ke Perangkingan/Report membawa bobot (bukan perubahan nilai obat) hanya untuk dilihat. */
++  function perbaruiTautan() {
++    var ef = efektif(), q = kodes.map(function (k) { return "w_" + k + "=" + encodeURIComponent(ang(ef[k], 2)); }).join("&");
++    var adaUbah = st.ubah.length > 0;
++    [[tautPeringkat, panel.getAttribute("data-url-perangkingan"), "#simulasi"],
++     [tautReport, panel.getAttribute("data-url-report"), ""]].forEach(function (t) {
++      t[0].setAttribute("href", t[1] + "?" + q + t[2]);
++      if (adaUbah) {
++        t[0].setAttribute("data-konfirmasi", "Perubahan nilai obat pada skenario ini tidak ikut terbawa; hanya bobot kriteria yang dikirim. Lanjutkan?");
++        t[0].setAttribute("data-konfirmasi-judul", "Buka halaman lain");
++        t[0].setAttribute("data-konfirmasi-tombol", "Lanjutkan");
++      } else {
++        t[0].removeAttribute("data-konfirmasi"); t[0].removeAttribute("data-konfirmasi-judul"); t[0].removeAttribute("data-konfirmasi-tombol");
++      }
++    });
++  }
++
++  panel.addEventListener("input", function (e) {
++    var t = e.target;
++    var kr = t.getAttribute && (t.getAttribute("data-wi-r") || t.getAttribute("data-wi-n"));
++    if (!kr) return;
++    if (t.hasAttribute("data-wi-r")) {
++      st.bobot[kr] = Number(t.value);
++      tulisInput("r:" + kr);
++    } else {
++      var v = baca(t.value);
++      t.setAttribute("aria-invalid", v == null || v < 0 ? "true" : "false");
++      if (v == null || v < 0) return;           // tunggu input valid
++      st.bobot[kr] = v;
++      tulisInput("n:" + kr);
++    }
++    perbaruiIndikator();
++    hitung();
++  });
++  panel.addEventListener("change", function (e) {   // rapikan isian setelah selesai mengetik
++    if (e.target.getAttribute && e.target.hasAttribute("data-wi-n")) { tulisInput(); }
++  });
++
++  tombolPreset.forEach(function (b) {
++    b.addEventListener("click", function () {
++      var p = A.preset.filter(function (x) { return x.kunci === b.getAttribute("data-wi-preset"); })[0];
++      if (p && p.tersedia) setBobot(p.bobot_persen);
++    });
++  });
++
++  elNorm.addEventListener("change", function () { st.norm = elNorm.checked; perbaruiIndikator(); hitung(); });
++  btnNormalkan.addEventListener("click", function () {
++    var ef = efektif(), t = total();
++    setBobot(kodes.map(function (k) { return t > 0 ? st.bobot[k] / t * 100 : 100 / kodes.length; }));
++  });
++
++  /* ------------------------------------------------------------------
++     Ubah nilai obat
++     ------------------------------------------------------------------ */
++  function obatTerpilih() { return obatPerNama[String(elObat.value || "").trim().toLowerCase()] || null; }
++
++  function bantuNilai() {
++    var o = obatTerpilih(), k = elKr.value;
++    elNilaiBantu.textContent = o ? "Nilai aktual " + k + ": " + nilai(o.nilai[k]) : "";
++    var persen = elMode.value === "persen";
++    elNilaiLabel.textContent = persen ? "Perubahan (%)" : "Nilai baru";
++    elNilai.placeholder = persen ? "mis. -10 atau 25" : "mis. 4500";
++  }
++  [elObat, elKr, elMode].forEach(function (el) { el.addEventListener("input", bantuNilai); el.addEventListener("change", bantuNilai); });
++
++  function pesan(teks, ok) { elPesan.textContent = teks || ""; elPesan.classList.toggle("ok", !!ok); }
++
++  function tambahUbah() {
++    var o = obatTerpilih(), v = baca(elNilai.value), mode = elMode.value, k = elKr.value;
++    if (!o) { pesan("Pilih obat dari daftar terlebih dahulu."); elObat.focus(); return; }
++    if (v == null) { pesan("Isi nilai perubahan dengan angka."); elNilai.focus(); return; }
++    if (mode === "persen" && (v < -100 || v > 1000)) { pesan("Perubahan persen harus antara −100% dan +1.000%."); elNilai.focus(); return; }
++    if (mode === "nilai" && v < 0) { pesan("Nilai baru tidak boleh negatif."); elNilai.focus(); return; }
++    var ada = st.ubah.filter(function (u) { return u.obat_id === o.id && u.kode === k; })[0];
++    if (!ada && st.ubah.length >= A.maks_ubah) { pesan("Maksimal " + A.maks_ubah + " perubahan nilai per simulasi."); return; }
++    if (ada) { ada.mode = mode; ada.nilai = v; }
++    else st.ubah.push({ obat_id: o.id, kode: k, mode: mode, nilai: v });
++    pesan(ada ? "Perubahan diperbarui." : "Perubahan ditambahkan ke skenario.", true);
++    elNilai.value = "";
++    gambarChip();
++    perbaruiTautan();
++    hitung();
++  }
++  btnTambah.addEventListener("click", tambahUbah);
++  elNilai.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); tambahUbah(); } });
++
++  function deskripsiUbah(u) {
++    var o = obatPerId[u.obat_id];
++    var d = u.mode === "persen" ? bertanda(u.nilai) + "%" : "= " + nilai(u.nilai);
++    return (o ? o.nama : "Obat") + " · " + u.kode + " " + d;
++  }
++  function bertanda(x) { return (Number(x) > 0 ? "+" : "") + ang(x, 2); }
++
++  function gambarChip() {
++    SPK.kosongkan(elChip);
++    var hasilUbah = st.hasil && st.hasil.ubah ? st.hasil.ubah : [];
++    st.ubah.forEach(function (u, i) {
++      var h = hasilUbah.filter(function (x) { return x.obat_id === u.obat_id && x.kode === u.kode; })[0];
++      var teks = deskripsiUbah(u) + (h ? " (" + nilai(h.nilai_lama) + " → " + nilai(h.nilai_baru) + ")" : "");
++      var hapus = E("button", { type: "button", "aria-label": "Hapus perubahan: " + deskripsiUbah(u), "data-wi-hapus": i, teks: "×" });
++      elChip.appendChild(E("li", { "class": "wi-chip" }, [E("span", { teks: teks }), hapus]));
++    });
++  }
++  elChip.addEventListener("click", function (e) {
++    var b = e.target.closest("[data-wi-hapus]");
++    if (!b) return;
++    st.ubah.splice(Number(b.getAttribute("data-wi-hapus")), 1);
++    pesan("");
++    gambarChip(); perbaruiTautan(); hitung();
++  });
++
++  /* ------------------------------------------------------------------
++     Hitung & tampilkan hasil
++     ------------------------------------------------------------------ */
++  var hitungTunda = SPK.tunda(function () { kirim(); }, 250);
++  function hitung() {
++    if (!st.norm && !totalValid()) {          // bobot belum valid: jangan hitung, minta perbaikan
++      elStatus.className = "pill pill-bad tanpa-titik";
++      elStatus.textContent = "Total bobot harus 100%";
++      return;
++    }
++    elHasil.setAttribute("aria-busy", "true");
++    hitungTunda();
++  }
++
++  function kirim() {
++    var id = ++nomor;
++    var body = { periode: PERIODE, normalisasi: st.norm, bobot: copy(st.bobot), ubah: st.ubah };
++    SPK.kirimJson(URL_API, body).then(function (d) {
++      if (id !== nomor) return;
++      st.hasil = d;
++      elHasil.setAttribute("aria-busy", "false");
++      gambarRingkas();
++      gambarTabel();
++      gambarChip();
++    }).catch(function (err) {
++      if (id !== nomor) return;
++      if (window.console && console.error) console.error("What-If:", err);
++      elHasil.setAttribute("aria-busy", "false");
++      elStatus.className = "pill pill-bad tanpa-titik";
++      elStatus.textContent = err.message || "Simulasi gagal";
++      SPK.kosongkan(elRingkas);
++      elRingkas.appendChild(E("span", { "class": "pill pill-bad tanpa-titik", teks: err.message || "Simulasi gagal." }));
++    });
++  }
++
++  function pill(teks, kelas) { return E("span", { "class": "pill tanpa-titik " + (kelas || "pill-abu"), teks: teks }); }
++
++  function gambarRingkas() {
++    var d = st.hasil, r = d.ringkasan;
++    SPK.kosongkan(elRingkas);
++    if (d.identik) {
++      elStatus.className = "pill pill-ok tanpa-titik";
++      elStatus.textContent = "Sama dengan kondisi aktual";
++      elRingkas.appendChild(pill("Skenario sama dengan kondisi aktual: tidak ada perubahan peringkat.", "pill-ok"));
++      return;
++    }
++    elStatus.className = "pill tanpa-titik " + (d.berubah ? "pill-warn" : "pill-ok");
++    elStatus.textContent = d.berubah + " dari " + r.jumlah + " obat berubah peringkat";
++    elRingkas.appendChild(pill("↑ " + r.naik + " naik", r.naik ? "pill-ok" : "pill-abu"));
++    elRingkas.appendChild(pill("↓ " + r.turun + " turun", r.turun ? "pill-bad" : "pill-abu"));
++    elRingkas.appendChild(pill("= " + r.tetap + " tetap"));
++    elRingkas.appendChild(pill("Kategori berubah: " + r.kategori_berubah, r.kategori_berubah ? "pill-warn" : "pill-abu"));
++    if (r.puncak_berubah) elRingkas.appendChild(pill("Peringkat 1: " + r.puncak_dasar + " → " + r.puncak_baru, "pill-warn"));
++    else elRingkas.appendChild(pill("Peringkat 1 tetap: " + r.puncak_baru));
++    if (r.naik_terbesar) elRingkas.appendChild(E("span", { "class": "kecil", teks: "Naik terbesar: " + r.naik_terbesar + " (↑ " + r.naik_terbesar_selisih + ")" }));
++    if (r.turun_terbesar) elRingkas.appendChild(E("span", { "class": "kecil", teks: "Turun terbesar: " + r.turun_terbesar + " (↓ " + r.turun_terbesar_selisih + ")" }));
++  }
++
++  function td(isi, kelas) {
++    var c = E("td", { "class": kelas || null });
++    [].concat(isi == null ? [] : isi).forEach(function (a) {
++      if (a == null || a === false) return;
++      c.appendChild(typeof a === "object" ? a : document.createTextNode(String(a)));
++    });
++    return c;
++  }
++
++  function lencanaArah(b) {
++    if (b.arah === "naik") return E("span", { "class": "badge badge-ok", title: "Naik " + b.selisih_peringkat + " peringkat", teks: "↑ " + b.selisih_peringkat }, [E("span", { "class": "sr-only", teks: " naik" })]);
++    if (b.arah === "turun") return E("span", { "class": "badge badge-bad", title: "Turun " + (-b.selisih_peringkat) + " peringkat", teks: "↓ " + (-b.selisih_peringkat) }, [E("span", { "class": "sr-only", teks: " turun" })]);
++    return E("span", { "class": "badge badge-abu", title: "Peringkat tetap", teks: "= tetap" });
++  }
++  function ringkasKat(k) { return String(k).replace("Prioritas ", ""); }
++
++  function gambarTabel() {
++    var d = st.hasil;
++    if (!d) return;
++    var q = elCari.value.trim().toLowerCase(), hanya = elBerubah.checked, urut = elUrut.value;
++    var baris = d.baris.filter(function (b) {
++      return (!q || String(b.nama).toLowerCase().indexOf(q) >= 0) && (!hanya || b.selisih_peringkat !== 0 || b.diubah || b.kategori_berubah);
++    });
++    var kunciUrut = {
++      baru: function (b) { return b.peringkat_baru; },
++      dasar: function (b) { return b.peringkat_dasar; },
++      ubah: function (b) { return -Math.abs(b.selisih_peringkat); },
++      skor: function (b) { return -Math.abs(b.selisih_skor); }
++    }[urut];
++    baris.sort(function (a, b) { return (kunciUrut(a) - kunciUrut(b)) || (a.peringkat_baru - b.peringkat_baru); });
++
++    SPK.kosongkan(elIsi);
++    baris.forEach(function (b) {
++      var tr = E("tr", { "class": "klik" + (b.diubah ? " wi-diubah" : ""), tabindex: "0", "data-drill": "obat", "data-kunci": b.id,
++                         "aria-label": "Telusuri " + b.nama });
++      tr.appendChild(td([b.nama, b.satuan ? E("span", { "class": "sub", teks: b.satuan }) : null, b.diubah ? E("span", { "class": "badge", teks: "nilai diubah" }) : null], "nama-sel"));
++      tr.appendChild(td("#" + b.peringkat_dasar, "tengah"));
++      tr.appendChild(td(ang(b.skor_dasar, 4), "angka"));
++      tr.appendChild(td(E("strong", { teks: "#" + b.peringkat_baru }), "tengah sim-awal"));
++      tr.appendChild(td(ang(b.skor_baru, 4), "angka"));
++      tr.appendChild(td(lencanaArah(b), "tengah"));
++      var ds = b.selisih_skor;
++      var kelasDs = Math.abs(ds) < 5e-5 ? "delta-tetap" : (ds > 0 ? "delta-naik" : "delta-turun");
++      tr.appendChild(td((ds > 0 && Math.abs(ds) >= 5e-5 ? "+" : "") + ang(ds, 4), "angka " + kelasDs));
++      tr.appendChild(td(b.kategori_berubah
++        ? E("span", { "class": "kat-ubah", teks: ringkasKat(b.kategori_dasar) + " → " + ringkasKat(b.kategori_baru) })
++        : E("span", { "class": "kecil muted", teks: ringkasKat(b.kategori_baru) })));
++      elIsi.appendChild(tr);
++    });
++    if (!baris.length) {
++      elIsi.appendChild(E("tr", {}, [E("td", { colspan: 8, "class": "tengah muted", style: "padding:22px",
++        teks: hanya ? "Tidak ada obat yang berubah pada skenario ini." : "Tidak ada obat yang cocok dengan pencarian." })]));
++    }
++    elHitung.textContent = "Menampilkan " + ang(baris.length) + " dari " + ang(d.baris.length) + " obat";
++  }
++  [elCari, elUrut, elBerubah].forEach(function (el) { el.addEventListener("input", gambarTabel); el.addEventListener("change", gambarTabel); });
++
++  /* ------------------------------------------------------------------
++     Reset & integrasi dengan Drill Down
++     ------------------------------------------------------------------ */
++  function resetSemua() {
++    st.ubah = [];
++    st.norm = true; elNorm.checked = true;
++    pesan("");
++    gambarChip();
++    setBobot(kodes.map(function (k) { return aktual[k]; }));
++  }
++  btnReset.addEventListener("click", function () {
++    if (!modifikasi()) { resetSemua(); return; }
++    SPK.konfirmasi({ judul: "Reset skenario", tombol: "Reset skenario", bahaya: true,
++                     pesan: "Semua perubahan bobot dan nilai obat pada simulasi ini akan dibuang. Data aktual tidak terpengaruh." }, resetSemua);
++  });
++
++  document.addEventListener("whatif:pilih-obat", function (e) {
++    var o = obatPerId[e.detail && e.detail.id];
++    if (!o) return;
++    elObat.value = o.nama;
++    bantuNilai();
++    panel.scrollIntoView({ behavior: "smooth", block: "start" });
++    elNilai.focus({ preventScroll: true });
++  });
++
++  /* Mulai: tampilkan kondisi aktual sebagai baseline (simulasi identik). */
++  tulisInput();
++  perbaruiIndikator();
++  bantuNilai();
++  kirim();
++})();
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/templates/dashboard.html /home/claude/proj/apotek_nurani_farma/templates/dashboard.html
+--- /home/claude/orig/apotek_nurani_farma/templates/dashboard.html	2026-12-01 22:55:32.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/templates/dashboard.html	2026-12-03 05:03:35.924275250 +0000
+@@ -1,13 +1,29 @@
+ {% extends "base.html" %}
+ {% from "partials/ikon.html" import ikon %}
+-{% from "partials/util.html" import badge_kategori, badge_status %}
++{% from "partials/util.html" import badge_kategori, badge_status, num %}
+ 
+ {% block aksi %}
++  <form method="get" action="{{ url_for('dashboard') }}" class="pilih-periode diam" aria-label="Lihat periode lain">
++    <label for="lihat-periode">{{ ikon("calendar", 16) }}<span>Lihat periode</span></label>
++    <select id="lihat-periode" name="periode" data-kirim-otomatis>
++      {% for pr in daftar_periode %}
++        <option value="{{ pr.id }}"{{ ' selected' if pr.id == periode_lihat.id }}>{{ pr.nama }}{{ ' (aktif)' if pr.id == periode_aktif.id }}</option>
++      {% endfor %}
++    </select>
++    <noscript><button class="btn btn-s" type="submit">Lihat</button></noscript>
++  </form>
++  {% if hasil %}<a class="btn btn-sekunder" href="#whatif">{{ ikon("sliders", 18) }}Simulasi What-If</a>{% endif %}
+   <a class="btn btn-sekunder" href="{{ url_for('data_obat') }}">{{ ikon("pill", 18) }}Data obat</a>
+   <a class="btn" href="{{ url_for('perangkingan') }}">{{ ikon("trophy", 18) }}Lihat peringkat</a>
+ {% endblock %}
+ 
+ {% block content %}
++{% if lihat_lain %}
++  <div class="catatan mb-2" role="status">
++    Anda sedang <strong>melihat</strong> periode <strong>{{ periode_lihat.nama }}</strong> (hanya-lihat). Periode aktif tetap
++    <strong>{{ periode_aktif.nama }}</strong>. <a href="{{ url_for('dashboard') }}">Kembali ke periode aktif</a>
++  </div>
++{% endif %}
+ {% if galat %}
+   <div class="catatan warn mb-2" role="status">
+     <strong>Perhitungan belum dapat ditampilkan.</strong> {{ galat }}
+@@ -16,8 +32,8 @@
+ 
+ {# ---------- Ringkasan angka ---------- #}
+ <div class="grid grid-4">
+-  <div class="kartu stat">
+-    <div class="stat-atas"><span class="stat-ikon">{{ ikon("pill", 22) }}</span><span class="stat-label">Jumlah obat</span></div>
++  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="obat" aria-haspopup="dialog" aria-label="Telusuri jumlah obat">
++    <div class="stat-atas"><span class="stat-ikon">{{ ikon("pill", 22) }}</span><span class="stat-label">Jumlah obat</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+     <div>
+       <div class="stat-nilai">{{ stat.jumlah_obat|angka }}</div>
+       <div class="stat-rinci">
+@@ -27,22 +43,22 @@
+       </div>
+     </div>
+   </div>
+-  <div class="kartu stat">
+-    <div class="stat-atas"><span class="stat-ikon">{{ ikon("bar", 22) }}</span><span class="stat-label">Estimasi omset/tahun</span></div>
++  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="omset" aria-haspopup="dialog" aria-label="Telusuri estimasi omset per tahun">
++    <div class="stat-atas"><span class="stat-ikon">{{ ikon("bar", 22) }}</span><span class="stat-label">Estimasi omset/tahun</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+     <div>
+       <div class="stat-nilai">{{ stat.omset_tahun|rp }}</div>
+       <div class="stat-ket">Keluar/tahun × harga jual</div>
+     </div>
+   </div>
+-  <div class="kartu stat">
+-    <div class="stat-atas"><span class="stat-ikon ok">{{ ikon("trophy", 22) }}</span><span class="stat-label">Estimasi laba/tahun</span></div>
++  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="laba" aria-haspopup="dialog" aria-label="Telusuri estimasi laba per tahun">
++    <div class="stat-atas"><span class="stat-ikon ok">{{ ikon("trophy", 22) }}</span><span class="stat-label">Estimasi laba/tahun</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+     <div>
+       <div class="stat-nilai">{{ stat.laba_tahun|rp }}</div>
+       <div class="stat-ket">Untung/unit × keluar/tahun</div>
+     </div>
+   </div>
+-  <div class="kartu stat">
+-    <div class="stat-atas"><span class="stat-ikon {{ 'warn' if stat.stok_menipis else 'ok' }}">{{ ikon("alert" if stat.stok_menipis else "check", 22) }}</span><span class="stat-label">Stok habis / minus</span></div>
++  <div class="kartu stat klik" role="button" tabindex="0" data-drill="kpi" data-kunci="stok" aria-haspopup="dialog" aria-label="Telusuri obat dengan stok habis atau minus">
++    <div class="stat-atas"><span class="stat-ikon {{ 'warn' if stat.stok_menipis else 'ok' }}">{{ ikon("alert" if stat.stok_menipis else "check", 22) }}</span><span class="stat-label">Stok habis / minus</span><span class="stat-telusur" aria-hidden="true">{{ ikon("chevron", 16) }}</span></div>
+     <div>
+       <div class="stat-nilai">{{ stat.stok_menipis|angka }}</div>
+       <div class="stat-ket">{{ 'Obat dengan sisa stok ≤ 0' if stat.stok_menipis else 'Semua obat masih bersisa' }}</div>
+@@ -62,7 +78,7 @@
+       <div class="kartu-kepala">
+         <div>
+           <h2>Bobot kriteria (AHP)</h2>
+-          <p>Persentase pengaruh tiap kriteria pada skor.</p>
++          <p>Persentase pengaruh tiap kriteria pada skor. Klik batang untuk menelusuri.</p>
+         </div>
+         {% if cr_info %}
+           <a class="pill {{ 'pill-ok' if cr_info.konsisten else 'pill-bad' }}" href="{{ url_for('perhitungan_ahp') }}" style="text-decoration:none">{{ cr_info.label }} · CR {{ cr_info.cr|dec(4) }}</a>
+@@ -70,8 +86,8 @@
+       </div>
+       <div class="kartu-isi">
+         <div class="grafik" data-grafik="batang"
+-             data-json='{{ {"label": lb, "nilai": bw}|tojson }}'
+-             data-opsi='{{ {"desimal": 2, "lebar": 470, "tinggiBaris": 38, "kiri": 190, "potong": 28, "judul": "Bobot kriteria dalam persen"}|tojson }}'></div>
++             data-json='{{ {"label": lb, "nilai": bw, "kunci": hasil.kodes}|tojson }}'
++             data-opsi='{{ {"desimal": 2, "lebar": 470, "tinggiBaris": 38, "kiri": 190, "potong": 28, "judul": "Bobot kriteria dalam persen", "klik": "kriteria"}|tojson }}'></div>
+       </div>
+     </section>
+ 
+@@ -79,13 +95,13 @@
+       <div class="kartu-kepala">
+         <div>
+           <h2>10 obat prioritas teratas</h2>
+-          <p>Skor preferensi SAW (V), makin tinggi makin diutamakan.</p>
++          <p>Skor preferensi SAW (V), makin tinggi makin diutamakan. Klik batang untuk melihat rincian obat.</p>
+         </div>
+       </div>
+       <div class="kartu-isi">
+         <div class="grafik" data-grafik="batang"
+              data-json='{{ chart.top|tojson }}'
+-             data-opsi='{{ {"desimal": 4, "lebar": 470, "kiri": 142, "potong": 19, "judul": "Skor preferensi 10 obat teratas"}|tojson }}'></div>
++             data-opsi='{{ {"desimal": 4, "lebar": 470, "kiri": 142, "potong": 19, "judul": "Skor preferensi 10 obat teratas", "klik": "obat"}|tojson }}'></div>
+       </div>
+     </section>
+   </div>
+@@ -96,18 +112,18 @@
+         ("Prioritas pengadaan teratas", "Utamakan restock obat berikut.", evaluasi.atas),
+         ("Prioritas terendah", "Tunda atau kurangi pengadaan; evaluasi perputaran stok.", evaluasi.bawah)] %}
+     <section class="kartu">
+-      <div class="kartu-kepala"><div><h2>{{ judul }}</h2><p>{{ sub }}</p></div></div>
++      <div class="kartu-kepala"><div><h2>{{ judul }}</h2><p>{{ sub }} Klik baris untuk rincian.</p></div></div>
+       <div class="tabel-bungkus">
+         <table class="tabel-padat">
+           <thead><tr><th class="tengah">#</th><th>Nama obat</th><th class="angka">Skor V</th><th>Kategori</th><th class="tengah" title="Kriteria dengan kontribusi terbesar / terkecil">Kuat / lemah</th></tr></thead>
+           <tbody>
+             {% for r in daftar %}
+-              <tr>
++              <tr class="klik" tabindex="0" data-drill="obat" data-kunci="{{ r.id }}" aria-haspopup="dialog" aria-label="Telusuri {{ r.nama }}">
+                 <td class="tengah"><strong>{{ r.peringkat }}</strong></td>
+                 <td>{{ r.nama }}{% if r.satuan %}<span class="sub">{{ r.satuan }}</span>{% endif %}</td>
+                 <td class="angka">{{ r.skor|dec(4) }}</td>
+                 <td>{{ badge_kategori(r.kategori) }}</td>
+-                <td class="tengah nowrap"><span class="badge badge-ok">{{ r.faktor_kuat }}</span> <span class="badge badge-warn">{{ r.faktor_lemah }}</span></td>
++                <td class="tengah nowrap"><span class="badge badge-ok klik-lencana" role="button" tabindex="0" data-drill="kriteria" data-kunci="{{ r.faktor_kuat }}" title="Telusuri kriteria {{ r.faktor_kuat }}">{{ r.faktor_kuat }}</span> <span class="badge badge-warn klik-lencana" role="button" tabindex="0" data-drill="kriteria" data-kunci="{{ r.faktor_lemah }}" title="Telusuri kriteria {{ r.faktor_lemah }}">{{ r.faktor_lemah }}</span></td>
+               </tr>
+             {% endfor %}
+           </tbody>
+@@ -116,12 +132,138 @@
+     </section>
+     {% endfor %}
+   </div>
++
++  {# ---------- What-If Analysis ---------- #}
++  <section class="kartu mt-3" id="whatif" aria-labelledby="whatif-judul"
++           data-periode="{{ periode_lihat.id }}" data-url="{{ url_for('api_dashboard_whatif') }}"
++           data-url-perangkingan="{{ url_for('perangkingan') }}" data-url-report="{{ url_for('report') }}">
++    <div class="kartu-kepala">
++      <div>
++        <h2 id="whatif-judul">Simulasi What-If</h2>
++        <p>Uji perubahan bobot kriteria dan nilai obat, lalu bandingkan peringkat sebelum dan sesudah simulasi.</p>
++      </div>
++      <span class="pill pill-abu tanpa-titik" id="wi-status" role="status" aria-live="polite">Belum ada perubahan</span>
++    </div>
++
++    <div class="kartu-isi">
++      <div class="catatan mb-2">
++        {{ ikon("shield", 16) }} <strong>Hanya simulasi.</strong> Hasil di sini bersifat sementara dan <strong>tidak mengubah</strong>
++        data obat, bobot AHP, maupun peringkat aktual. Memuat ulang halaman menghapus skenario.
++      </div>
++      <noscript><div class="catatan warn mb-2">Simulasi What-If memerlukan JavaScript.</div></noscript>
++
++      <h3 class="wi-judul">1. Bobot kriteria</h3>
++      <div class="wi-preset" role="group" aria-label="Skenario cepat">
++        {% for ps in analisis.preset %}
++          <button type="button" class="btn btn-s btn-sekunder" data-wi-preset="{{ ps.kunci }}"
++                  aria-pressed="false"{% if not ps.tersedia %} disabled title="{{ ps.alasan }}"{% else %} title="{{ ps.deskripsi }}"{% endif %}>{{ ps.tombol }}</button>
++        {% endfor %}
++        <span class="kecil" id="wi-preset-ket" aria-live="polite"></span>
++      </div>
++
++      <div class="wi-bobot">
++        {% for k in analisis.kriteria %}
++          <div class="wi-baris" data-wi-baris="{{ k.kode }}">
++            <label for="wi-n-{{ k.kode }}"><strong>{{ k.kode }}</strong> · {{ k.nama }}
++              <span class="badge {{ 'badge-ok' if k.tipe == 'Benefit' else 'badge-warn' }}">{{ k.tipe }}</span></label>
++            <div class="wi-kontrol">
++              <input type="range" min="0" max="100" step="0.5" value="{{ k.bobot_persen|round(1) }}"
++                     id="wi-r-{{ k.kode }}" data-wi-r="{{ k.kode }}" aria-label="Bobot {{ k.kode }}, slider">
++              <div class="sim-isian">
++                <input type="text" inputmode="decimal" id="wi-n-{{ k.kode }}" value="{{ num(k.bobot_persen|round(2)) }}"
++                       data-wi-n="{{ k.kode }}" aria-describedby="wi-i-{{ k.kode }}">
++                <span class="sim-persen">%</span>
++              </div>
++            </div>
++            <small id="wi-i-{{ k.kode }}" class="wi-info">Aktual {{ k.bobot_persen|dec(2) }}%
++              <span class="sim-norm" data-wi-pakai="{{ k.kode }}"></span></small>
++          </div>
++        {% endfor %}
++      </div>
++
++      <div class="wi-total">
++        <label class="cek"><input type="checkbox" id="wi-norm" checked> Normalisasi otomatis (total bobot dijadikan 100%)</label>
++        <span class="pill pill-ok" id="wi-total" role="status" aria-live="polite">Total bobot 100%</span>
++        <button type="button" class="btn btn-s btn-sekunder hidden" id="wi-normalkan">Normalkan sekarang</button>
++      </div>
++
++      <h3 class="wi-judul">2. Ubah nilai obat <span class="kecil">(opsional)</span></h3>
++      <p class="kecil">Ubah nilai kriteria obat tertentu, misalnya harga beli turun 10%. Nilai kriteria diubah langsung (atribut
++        turunan lain tidak ikut berubah) dan normalisasi SAW dihitung ulang. Maksimal {{ analisis.maks_ubah }} perubahan.</p>
++      <div class="wi-form-ubah">
++        <div class="medan">
++          <label for="wi-obat">Obat</label>
++          <input type="search" id="wi-obat" list="wi-daftar-obat" placeholder="Ketik atau pilih nama obat…" autocomplete="off">
++          <datalist id="wi-daftar-obat"></datalist>
++        </div>
++        <div class="medan">
++          <label for="wi-kriteria">Kriteria</label>
++          <select id="wi-kriteria">
++            {% for k in analisis.kriteria %}<option value="{{ k.kode }}">{{ k.kode }} · {{ k.nama }}</option>{% endfor %}
++          </select>
++        </div>
++        <div class="medan">
++          <label for="wi-mode">Jenis perubahan</label>
++          <select id="wi-mode"><option value="persen">Ubah dalam persen (%)</option><option value="nilai">Nilai baru</option></select>
++        </div>
++        <div class="medan">
++          <label for="wi-nilai" id="wi-nilai-label">Perubahan (%)</label>
++          <input type="text" inputmode="decimal" id="wi-nilai" placeholder="mis. -10 atau 25" aria-describedby="wi-nilai-bantu">
++          <small id="wi-nilai-bantu"></small>
++        </div>
++        <div class="medan wi-tambah">
++          <button type="button" class="btn btn-sekunder" id="wi-tambah">{{ ikon("plus", 18) }}Tambah</button>
++        </div>
++      </div>
++      <p class="kecil wi-pesan" id="wi-ubah-pesan" role="alert"></p>
++      <ul class="wi-chip-daftar" id="wi-ubah-daftar" aria-label="Perubahan nilai dalam skenario"></ul>
++    </div>
++
++    <div class="wi-hasil" id="wi-hasil" aria-busy="false">
++      <div class="wi-ringkas" id="wi-ringkas" aria-live="polite"></div>
++      <div class="toolbar">
++        <div class="input-ikon">{{ ikon("search", 18) }}<input type="search" id="wi-cari" placeholder="Cari nama obat…" aria-label="Cari nama obat pada hasil simulasi"></div>
++        <select id="wi-urut" aria-label="Urutkan hasil">
++          <option value="baru">Urut peringkat simulasi</option>
++          <option value="dasar">Urut peringkat aktual</option>
++          <option value="ubah">Perubahan peringkat terbesar</option>
++          <option value="skor">Selisih skor terbesar</option>
++        </select>
++        <label class="cek"><input type="checkbox" id="wi-berubah"> Hanya yang berubah</label>
++        <span class="kecil" id="wi-hitung" aria-live="polite"></span>
++      </div>
++      <div class="tabel-bungkus tabel-gulir">
++        <table class="tabel-padat" id="wi-tabel">
++          <thead>
++            <tr>
++              <th>Nama obat</th>
++              <th class="tengah" title="Peringkat pada kondisi aktual">Peringkat aktual</th>
++              <th class="angka" title="Skor V pada kondisi aktual">Skor aktual</th>
++              <th class="tengah sim-awal" title="Peringkat setelah simulasi">Peringkat simulasi</th>
++              <th class="angka" title="Skor V setelah simulasi">Skor simulasi</th>
++              <th class="tengah">Perubahan</th>
++              <th class="angka" title="Skor simulasi dikurangi skor aktual">Δ Skor</th>
++              <th>Kategori</th>
++            </tr>
++          </thead>
++          <tbody id="wi-isi"><tr><td colspan="8" class="tengah muted" style="padding:22px">Menyiapkan simulasi…</td></tr></tbody>
++        </table>
++      </div>
++    </div>
++
++    <div class="wi-aksi">
++      <span class="kecil wi-aksi-ket">Skenario tidak disimpan. Bobot dapat dibawa ke halaman lain hanya untuk dilihat.</span>
++      <button type="button" class="btn btn-sekunder" id="wi-reset">{{ ikon("refresh", 18) }}Reset skenario</button>
++      <a class="btn btn-sekunder" id="wi-ke-peringkat" href="{{ url_for('perangkingan') }}#simulasi">{{ ikon("trophy", 18) }}Buka di Perangkingan</a>
++      <a class="btn btn-sekunder" id="wi-ke-report" href="{{ url_for('report') }}">{{ ikon("file", 18) }}Buka di Report</a>
++    </div>
++  </section>
+ {% else %}
+   <section class="kartu mt-3">
+     <div class="kosong">
+       {{ ikon("calculator", 40) }}
+       <h3>Belum ada hasil perhitungan</h3>
+-      <p>Periode <strong>{{ periode_aktif.nama }}</strong> memerlukan data obat, kriteria, dan penilaian AHP yang lengkap.</p>
++      <p>Periode <strong>{{ periode_lihat.nama }}</strong> memerlukan data obat, kriteria, dan penilaian AHP yang lengkap.</p>
+       <a class="btn" href="{{ url_for('data_obat') }}">{{ ikon("upload", 18) }}Ke data obat</a>
+     </div>
+   </section>
+@@ -136,13 +278,13 @@
+         <div class="proporsi">
+           {% for nama, n in evaluasi.per_kategori.items() %}
+             {% set kelas = 't' if nama == 'Prioritas Tinggi' else ('r' if nama == 'Prioritas Rendah' else 's') %}
+-            <div class="proporsi-item {{ kelas }}">
++            <div class="proporsi-item {{ kelas }} klik" role="button" tabindex="0" data-drill="kategori" data-kunci="{{ nama }}" aria-haspopup="dialog" aria-label="Telusuri {{ nama }}">
+               <div class="proporsi-atas"><span>{{ nama }}</span><strong>{{ n|angka }} obat</strong></div>
+               <div class="proporsi-bar" role="img" aria-label="{{ nama }}: {{ n }} dari {{ evaluasi.jumlah }}"><i style="width: {{ ((n / evaluasi.jumlah * 100) if evaluasi.jumlah else 0)|round(1) }}%"></i></div>
+             </div>
+           {% endfor %}
+         </div>
+-        <p class="kecil mt-2 mb-0">Skor tertinggi {{ evaluasi.skor_maks|dec(4) }} · terendah {{ evaluasi.skor_min|dec(4) }} · rata-rata {{ evaluasi.skor_rata2|dec(4) }}.</p>
++        <p class="kecil mt-2 mb-0">Klik kelompok untuk menelusuri obatnya. Skor tertinggi {{ evaluasi.skor_maks|dec(4) }} · terendah {{ evaluasi.skor_min|dec(4) }} · rata-rata {{ evaluasi.skor_rata2|dec(4) }}.</p>
+       {% else %}
+         <p class="muted mb-0">Muncul setelah perhitungan berhasil dijalankan.</p>
+       {% endif %}
+@@ -184,4 +326,13 @@
+     </ul>
+   </section>
+ </div>
++
++{# ---------- Panel Drill Down & data awal skrip ---------- #}
++{% include "partials/drawer_drill.html" %}
++{% if analisis %}<script type="application/json" id="data-analisis">{{ analisis|tojson }}</script>{% endif %}
++{% endblock %}
++
++{% block scripts %}
++<script src="{{ url_for('static', filename='js/dashboard_drill.js') }}" defer></script>
++{% if hasil %}<script src="{{ url_for('static', filename='js/dashboard_whatif.js') }}" defer></script>{% endif %}
+ {% endblock %}
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/templates/partials/drawer_drill.html /home/claude/proj/apotek_nurani_farma/templates/partials/drawer_drill.html
+--- /home/claude/orig/apotek_nurani_farma/templates/partials/drawer_drill.html	1970-01-01 00:00:00.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/templates/partials/drawer_drill.html	2026-12-02 09:56:12.316373601 +0000
+@@ -0,0 +1,35 @@
++{% from "partials/ikon.html" import ikon %}
++{# Panel samping Drill Down dashboard (dialog modal bawaan browser: fokus terkunci, Esc menutup).
++   Diisi oleh static/js/dashboard_drill.js. Atribut data-* menyediakan alamat endpoint & periode.
++   Pemakaian: {% include "partials/drawer_drill.html" %}  (butuh variabel periode_lihat) #}
++<dialog id="dlg-drill" class="drawer" aria-labelledby="drill-judul"
++        data-periode="{{ periode_lihat.id }}"
++        data-url="{{ url_for('api_dashboard_drill') }}"
++        data-url-data-obat="{{ url_for('data_obat') }}">
++  <div class="drawer-kepala">
++    <div class="drawer-baris">
++      <nav aria-label="Jejak drill down" class="drawer-jejak">
++        <ol class="crumbs" id="drill-jejak"></ol>
++      </nav>
++      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup panel">{{ ikon("x", 20) }}</button>
++    </div>
++    <h2 id="drill-judul" class="drawer-judul">Telusuri data</h2>
++    <p class="kecil drawer-sub mb-0" id="drill-sub"></p>
++    <div class="drawer-aksi">
++      <button type="button" class="btn btn-s btn-sekunder" id="drill-kembali">Kembali</button>
++      <button type="button" class="btn btn-s btn-bersih" id="drill-reset" title="Tutup panel dan kembali ke ringkasan dashboard">Atur ulang</button>
++      <span class="kecil drawer-periode" id="drill-periode"></span>
++    </div>
++  </div>
++  <div class="drawer-saring hidden" id="drill-saring">
++    <div class="input-ikon">{{ ikon("search", 18) }}<input type="search" id="drill-cari" placeholder="Cari nama obat…" aria-label="Cari nama obat"></div>
++    <select id="drill-kat" aria-label="Saring kategori prioritas">
++      <option value="">Semua kategori</option>
++      <option value="Prioritas Tinggi">Prioritas Tinggi</option>
++      <option value="Prioritas Sedang">Prioritas Sedang</option>
++      <option value="Prioritas Rendah">Prioritas Rendah</option>
++    </select>
++    <span class="kecil" id="drill-hitung" aria-live="polite"></span>
++  </div>
++  <div class="drawer-isi" id="drill-isi" aria-live="polite" aria-busy="false"></div>
++</dialog>
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/tests/test_app.py /home/claude/proj/apotek_nurani_farma/tests/test_app.py
+--- /home/claude/orig/apotek_nurani_farma/tests/test_app.py	2026-12-02 02:58:54.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/tests/test_app.py	2026-12-03 05:04:55.130013764 +0000
+@@ -614,5 +614,274 @@
+         self.assertEqual(self.c.get("/upload/999999/ringkasan").status_code, 404)
+ 
+ 
++# ============================================================================
++class TestDrillDown(Dasar):
++    """Dashboard Tahap 7: Drill Down bertingkat (hanya-baca)."""
++
++    def setUp(self):
++        super().setUp()
++        self.login()
++
++    def drill(self, jenis, kunci, periode=None, c=None):
++        u = f"/api/dashboard/drill?jenis={jenis}&kunci={kunci}"
++        if periode:
++            u += f"&periode={periode}"
++        return (c or self.c).get(u)
++
++    def data_periode(self):
++        with A.app.app_context():
++            p = self.periode_pertama()
++            return p.id, [o.id for o in M.obat_periode(p.id)]
++
++    def test_butuh_login(self):
++        anon = A.app.test_client()
++        r = anon.get("/api/dashboard/drill?jenis=kpi&kunci=obat")
++        self.assertEqual(r.status_code, 302)
++        self.assertIn("/login", r.headers["Location"])
++
++    def test_dashboard_memuat_elemen_drill_dan_whatif(self):
++        h = self.c.get("/dashboard").get_data(as_text=True)
++        for frag in ('data-drill="kpi"', 'data-drill="kategori"', 'data-drill="obat"', 'id="dlg-drill"',
++                     'id="whatif"', 'id="data-analisis"', "dashboard_drill.js", "dashboard_whatif.js"):
++            self.assertIn(frag, h, frag)
++
++    def test_kpi_semua_jenis(self):
++        for kunci in ("obat", "omset", "laba", "stok"):
++            r = self.drill("kpi", kunci)
++            self.assertEqual(r.status_code, 200, kunci)
++            j = r.get_json()
++            self.assertEqual(j["jenis"], "kpi")
++            self.assertEqual(j["jumlah"], len(j["obat"]))
++        self.assertEqual(self.drill("kpi", "obat").get_json()["jumlah"], 50)
++
++    def test_kpi_omset_terurut_dan_porsi_satu(self):
++        j = self.drill("kpi", "omset").get_json()
++        nilai = [o["metrik"] for o in j["obat"]]
++        self.assertEqual(nilai, sorted(nilai, reverse=True))
++        self.assertAlmostEqual(sum(o["porsi"] for o in j["obat"]), 1.0, places=6)
++        self.assertAlmostEqual(j["total"], sum(nilai), places=3)
++        self.assertTrue(all(o["peringkat"] for o in j["obat"]))
++
++    def test_kpi_stok_hanya_yang_habis_atau_minus(self):
++        j = self.drill("kpi", "stok").get_json()
++        self.assertTrue(all(o["metrik"] <= 0 for o in j["obat"]))
++        with A.app.app_context():
++            habis = sum(1 for o in M.obat_periode(self.periode_pertama().id) if (o.sisa_stok or 0) <= 0)
++        self.assertEqual(j["jumlah"], habis)
++
++    def test_kategori_dan_kriteria(self):
++        total = 0
++        for k in ("Prioritas Tinggi", "Prioritas Sedang", "Prioritas Rendah"):
++            r = self.drill("kategori", k.replace(" ", "%20"))
++            self.assertEqual(r.status_code, 200, k)
++            j = r.get_json()
++            total += j["jumlah"]
++            self.assertTrue(all(o["kategori"] == k for o in j["obat"]))
++        self.assertEqual(total, 50)
++        j = self.drill("kriteria", "C2").get_json()
++        self.assertEqual(j["kode"], "C2")
++        self.assertEqual(len(j["obat"]), 50)
++        kontrib = [o["kontribusi"] for o in j["obat"]]
++        self.assertEqual(kontrib, sorted(kontrib, reverse=True))
++        self.assertAlmostEqual(sum(o["bobot_persen"] for o in
++                                   [self.drill("kriteria", f"C{i}").get_json() for i in range(1, 6)]), 100.0, places=6)
++
++    def test_detail_obat_rincian_dan_riwayat(self):
++        _, ids = self.data_periode()
++        j = self.drill("obat", ids[0]).get_json()
++        s = j["skor"]
++        self.assertEqual(len(s["komponen"]), 5)
++        self.assertAlmostEqual(sum(k["kontribusi"] for k in s["komponen"]), s["skor"], places=9)
++        self.assertGreaterEqual(len(j["catatan"]), 1)
++        self.assertEqual(j["riwayat"]["asal"]["sumber"], "dasar")
++        self.assertTrue(any(r["ini"] for r in j["riwayat"]["periode"]))
++        self.assertIn("atribut", j)
++        # skor konsisten dengan peringkat yang tersimpan di database
++        with A.app.app_context():
++            tersimpan = M.db.session.get(M.Obat, ids[0]).hasil_saw
++            self.assertEqual(s["peringkat"], tersimpan.peringkat)
++            self.assertAlmostEqual(s["skor"], tersimpan.skor, places=9)
++
++    def test_detail_obat_milik_periode_lain_ditolak(self):
++        pid, ids = self.data_periode()
++        self.post("/periode/tambah", {"nama": "Uji Drill Lain"})
++        with A.app.app_context():
++            baru = M.Periode.query.filter_by(nama="Uji Drill Lain").one().id
++        try:
++            self.assertEqual(self.drill("obat", ids[0], periode=baru).status_code, 404)
++            self.assertEqual(self.drill("obat", ids[0], periode=pid).status_code, 200)
++        finally:
++            self.post(f"/periode/{baru}/hapus")
++
++    def test_parameter_tidak_valid(self):
++        kasus = [("zzz", "1", 400), ("kpi", "zzz", 400), ("kategori", "Nope", 404), ("kriteria", "C99", 404),
++                 ("obat", "abc", 400), ("obat", "999999", 404)]
++        for jenis, kunci, kode in kasus:
++            r = self.drill(jenis, kunci)
++            self.assertEqual(r.status_code, kode, (jenis, kunci))
++            self.assertIn("error", r.get_json())
++        self.assertEqual(self.drill("kpi", "obat", periode="zz").status_code, 400)
++        self.assertEqual(self.drill("kpi", "obat", periode="999999").status_code, 404)
++
++    def test_periode_terpilih_hanya_lihat_dan_sesi_tidak_berubah(self):
++        self.post("/periode/tambah", {"nama": "Uji Lihat"})   # otomatis menjadi periode aktif
++        with A.app.app_context():
++            baru = M.Periode.query.filter_by(nama="Uji Lihat").one().id
++            pertama = self.periode_pertama().id
++        try:
++            h = self.c.get(f"/dashboard?periode={pertama}").get_data(as_text=True)
++            self.assertIn("hanya-lihat", h)
++            self.assertIn(f'data-periode="{pertama}"', h)
++            with self.c.session_transaction() as sesi:
++                self.assertEqual(sesi.get("periode_id"), baru)       # periode aktif tidak berubah
++            j = self.drill("kpi", "obat", periode=pertama).get_json()
++            self.assertEqual(j["jumlah"], 50)
++            self.assertEqual(j["periode"]["id"], pertama)
++            self.assertEqual(self.drill("kpi", "obat").get_json()["jumlah"], 0)   # tanpa param = periode aktif
++            self.assertEqual(self.drill("kategori", "Prioritas%20Tinggi").status_code, 400)  # periode kosong
++            self.assertEqual(self.c.get("/dashboard?periode=999999").status_code, 200)       # id ngawur -> aktif
++        finally:
++            self.post(f"/periode/{baru}/hapus")
++
++    def test_pilih_periode_aktif_membuang_param_periode(self):
++        with A.app.app_context():
++            pid = self.periode_pertama().id
++        r = self.post("/periode/aktif", {"periode_id": str(pid), "next": "/dashboard?periode=999&x=1"})
++        self.assertEqual(r.status_code, 302)
++        self.assertEqual(r.headers["Location"], "/dashboard?x=1")
++
++    def test_owner_boleh_membaca(self):
++        o = A.app.test_client()
++        self.login("owner123", "owner123", c=o)
++        self.assertEqual(self.drill("kpi", "laba", c=o).status_code, 200)
++        self.assertEqual(self.drill("kriteria", "C1", c=o).status_code, 200)
++
++
++# ============================================================================
++class TestWhatIf(Dasar):
++    """Dashboard Tahap 7: What-If Analysis (eksploratif; tidak boleh mengubah data)."""
++    URL = "/api/dashboard/whatif"
++
++    def setUp(self):
++        super().setUp()
++        self.login()
++
++    def sim(self, body, token=True, c=None):
++        h = {"X-CSRF-Token": self.tok} if token else {}
++        return (c or self.c).post(self.URL, json=body, headers=h)
++
++    def snapshot(self):
++        with A.app.app_context():
++            pid = self.periode_pertama().id
++            obat = [(o.id, o.harga_beli, o.order_bulan, o.keluar_bulan) for o in M.obat_periode(pid)]
++            hasil = sorted((h.obat_id, h.peringkat, round(h.skor, 12)) for h in M.HasilSAW.query.filter_by(periode_id=pid))
++            return obat, hasil
++
++    def test_baseline_identik_dan_cocok_dengan_hasil_tersimpan(self):
++        j = self.sim({}).get_json()
++        self.assertTrue(j["identik"])
++        self.assertEqual(j["berubah"], 0)
++        self.assertEqual(len(j["baris"]), 50)
++        with A.app.app_context():
++            tersimpan = {h.obat_id: h.peringkat for h in M.HasilSAW.query.filter_by(periode_id=self.periode_pertama().id)}
++        for b in j["baris"]:
++            self.assertEqual(b["peringkat_dasar"], tersimpan[b["id"]])
++            self.assertEqual(b["arah"], "tetap")
++
++    def test_ubah_bobot_menghitung_ulang_dan_tidak_menyimpan(self):
++        sebelum = self.snapshot()
++        j = self.sim({"bobot": {"C1": 10, "C2": 10, "C3": 40, "C4": 30, "C5": 10}}).get_json()
++        self.assertFalse(j["identik"])
++        self.assertGreater(j["berubah"], 0)
++        self.assertAlmostEqual(j["total_bobot"], 1.0, places=9)
++        r = j["ringkasan"]
++        self.assertEqual(r["naik"] + r["turun"] + r["tetap"], 50)
++        self.assertEqual([b["peringkat_baru"] for b in j["baris"]], list(range(1, 51)))
++        for b in j["baris"]:
++            self.assertEqual(b["selisih_peringkat"], b["peringkat_dasar"] - b["peringkat_baru"])
++            self.assertAlmostEqual(b["selisih_skor"], b["skor_baru"] - b["skor_dasar"], places=9)
++        self.assertEqual(self.snapshot(), sebelum)   # data obat & hasil tersimpan tidak berubah
++
++    def test_konsisten_dengan_api_simulasi_lama(self):
++        bobot = {"C1": 30, "C2": 30, "C3": 10, "C4": 10, "C5": 20}
++        baru = self.sim({"bobot": bobot}).get_json()
++        lama = self.c.post("/api/simulasi", json={"mode": "bebas", "bobot": bobot},
++                           headers={"X-CSRF-Token": self.tok}).get_json()
++        a = {b["id"]: b["peringkat_baru"] for b in baru["baris"]}
++        b = {x["id"]: x["peringkat_baru"] for x in lama["baris"]}
++        self.assertEqual(a, b)
++
++    def test_ubah_nilai_obat_hanya_di_simulasi(self):
++        sebelum = self.snapshot()
++        obat_id = sebelum[0][5][0]
++        j = self.sim({"ubah": [{"obat_id": obat_id, "kode": "C2", "mode": "persen", "nilai": "50,5"}]}).get_json()
++        u = j["ubah"][0]
++        self.assertAlmostEqual(u["nilai_baru"], u["nilai_lama"] * 1.505, places=6)
++        self.assertTrue(next(b for b in j["baris"] if b["id"] == obat_id)["diubah"])
++        j2 = self.sim({"ubah": [{"obat_id": obat_id, "kode": "C1", "mode": "nilai", "nilai": 12345}]}).get_json()
++        self.assertEqual(j2["ubah"][0]["nilai_baru"], 12345)
++        self.assertEqual(self.snapshot(), sebelum)
++
++    def test_normalisasi_nonaktif_total_harus_100(self):
++        r = self.sim({"normalisasi": False, "bobot": {"C1": 50, "C2": 50, "C3": 50, "C4": 0, "C5": 0}})
++        self.assertEqual(r.status_code, 400)
++        self.assertIn("100%", r.get_json()["error"])
++        ok = self.sim({"normalisasi": False, "bobot": {"C1": 40, "C2": 30, "C3": 10, "C4": 10, "C5": 10}})
++        self.assertEqual(ok.status_code, 200)
++
++    def test_input_tidak_valid_ditolak(self):
++        dasar = {"obat_id": 1, "kode": "C1", "mode": "persen", "nilai": 10}
++        kasus = [{"bobot": "x"}, {"bobot": {"C1": "abc"}}, {"bobot": {"C1": -5}}, {"bobot": {"C1": True}},
++                 {"bobot": {"C1": 0, "C2": 0, "C3": 0, "C4": 0, "C5": 0}},
++                 {"ubah": "x"}, {"ubah": [1]}, {"ubah": [{**dasar, "obat_id": "zz"}]},
++                 {"ubah": [{**dasar, "obat_id": 999999}]}, {"ubah": [{**dasar, "kode": "C99"}]},
++                 {"ubah": [{**dasar, "mode": "kali"}]}, {"ubah": [{**dasar, "nilai": None}]},
++                 {"ubah": [{**dasar, "nilai": 5000}]}, {"ubah": [{**dasar, "nilai": -101}]},
++                 {"ubah": [{**dasar, "mode": "nilai", "nilai": -1}]}, {"ubah": [dasar, dasar]},
++                 {"ubah": [dasar] * 26}]
++        for body in kasus:
++            r = self.sim(body)
++            self.assertEqual(r.status_code, 400, body)
++            self.assertIn("error", r.get_json())
++        self.assertEqual(self.sim({"periode": "zz"}).status_code, 400)
++        self.assertEqual(self.sim({"periode": 999999}).status_code, 404)
++
++    def test_csrf_dan_login_wajib(self):
++        self.assertEqual(self.sim({}, token=False).status_code, 400)
++        anon = A.app.test_client()
++        r = anon.post(self.URL, json={})
++        self.assertIn(r.status_code, (302, 400))
++        self.assertNotEqual(r.status_code, 200)
++
++    def test_owner_boleh_simulasi_tanpa_efek_samping(self):
++        sebelum = self.snapshot()
++        o = A.app.test_client()
++        self.login("owner123", "owner123", c=o)
++        with o.session_transaction() as s:
++            tok = s["_csrf"]
++        r = o.post(self.URL, json={"bobot": {"C1": 60}}, headers={"X-CSRF-Token": tok})
++        self.assertEqual(r.status_code, 200)
++        self.assertEqual(self.snapshot(), sebelum)
++
++    def test_periode_tanpa_data_memberi_400(self):
++        self.post("/periode/tambah", {"nama": "Uji WI Kosong"})
++        with A.app.app_context():
++            pid = M.Periode.query.filter_by(nama="Uji WI Kosong").one().id
++        try:
++            r = self.sim({"periode": pid})
++            self.assertEqual(r.status_code, 400)
++            self.assertIn("error", r.get_json())
++            self.assertEqual(self.c.get("/dashboard").status_code, 200)
++        finally:
++            self.post(f"/periode/{pid}/hapus")
++
++    def test_periode_terpilih_dipakai_untuk_simulasi(self):
++        with A.app.app_context():
++            pid = self.periode_pertama().id
++        j = self.sim({"periode": pid}).get_json()
++        self.assertEqual(j["periode"]["id"], pid)
++        self.assertEqual(len(j["baris"]), 50)
++
++
+ if __name__ == "__main__":
+     unittest.main(verbosity=2)
+diff -ruN -x __pycache__ -x instance -x uploads /home/claude/orig/apotek_nurani_farma/tests/test_spk_engine.py /home/claude/proj/apotek_nurani_farma/tests/test_spk_engine.py
+--- /home/claude/orig/apotek_nurani_farma/tests/test_spk_engine.py	1970-01-01 00:00:00.000000000 +0000
++++ /home/claude/proj/apotek_nurani_farma/tests/test_spk_engine.py	2026-12-02 09:54:08.366481950 +0000
+@@ -0,0 +1,341 @@
++"""
++Uji mesin Drill Down & What-If (spk_engine) - murni Python, TANPA database/Flask.
++
++Jalankan dari folder proyek:
++    python -m unittest tests.test_spk_engine -v
++"""
++import copy
++import math
++import os
++import sys
++import unittest
++
++sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
++
++import excel_handler as X  # noqa: E402
++import spk_engine as eng  # noqa: E402
++
++FILE_ACUAN = os.path.join(os.path.dirname(__file__), "..", "data", "Perhitungan_AHP_SAW_Revisiii.xlsx")
++
++
++def _hasil_acuan() -> dict:
++    d = X.baca_excel(FILE_ACUAN)
++    assert not d["fatal"]
++    obat = []
++    for i, o in enumerate(d["obat"], start=1):
++        t = eng.hitung_turunan(o["harga_beli"], o["order_bulan"], o["keluar_bulan"], d["markup"])
++        obat.append({"id": 100 + i, "no": i, "nama": o["nama"], "satuan": o.get("satuan"),
++                     "harga_beli": o["harga_beli"], "order_bulan": o["order_bulan"],
++                     "keluar_bulan": o["keluar_bulan"], **t})
++    kr = [{k: v for k, v in x.items() if k in ("kode", "nama", "tipe", "atribut", "sumber", "alasan")}
++          for x in (d["kriteria"] or eng.KRITERIA_DEFAULT)]
++    pb = d["perbandingan"] or {(a, b): v for a, b, v, _ in eng.PERBANDINGAN_DEFAULT}
++    return eng.jalankan_spk(obat, kr, pb)
++
++
++class Dasar(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.hasil = _hasil_acuan()
++        cls.kodes = cls.hasil["kodes"]
++        cls.dasar_persen = [w * 100 for w in cls.hasil["saw"]["bobot"]]
++
++    def setUp(self):
++        self._salinan = copy.deepcopy(self.hasil)
++
++    def tearDown(self):
++        # fungsi drill/what-if tidak boleh mengubah hasil perhitungan aktual
++        self.assertEqual(self.hasil, self._salinan)
++
++
++# ============================================================================
++class TestDrillKriteria(Dasar):
++    def test_semua_kriteria(self):
++        for j, kode in enumerate(self.kodes):
++            d = eng.rincian_kriteria(self.hasil, kode)
++            self.assertEqual(d["kode"], kode)
++            self.assertAlmostEqual(d["bobot"], self.hasil["saw"]["bobot"][j], places=12)
++            self.assertEqual(len(d["obat"]), 50)
++            # urut menurut kontribusi terbesar
++            kontrib = [o["kontribusi"] for o in d["obat"]]
++            self.assertEqual(kontrib, sorted(kontrib, reverse=True))
++            self.assertEqual([o["peringkat_kriteria"] for o in d["obat"]], list(range(1, 51)))
++            # kontribusi = bobot x r
++            for o in d["obat"]:
++                self.assertAlmostEqual(o["kontribusi"], d["bobot"] * o["r"], places=12)
++
++    def test_statistik_dan_aturan(self):
++        d = eng.rincian_kriteria(self.hasil, "C3")          # Cost
++        self.assertEqual(d["tipe"], "Cost")
++        self.assertIn("x min", d["aturan"])
++        self.assertGreaterEqual(d["statistik"]["maks"], d["statistik"]["min"])
++        dc1 = eng.rincian_kriteria(self.hasil, "C1")        # Benefit
++        self.assertIn("x maks", dc1["aturan"])
++        self.assertAlmostEqual(dc1["acuan"]["maks"], dc1["statistik"]["maks"], places=9)
++
++    def test_jumlah_kontribusi_semua_kriteria_sama_dengan_total_skor(self):
++        total = sum(eng.rincian_kriteria(self.hasil, k)["statistik"]["total_kontribusi"] for k in self.kodes)
++        self.assertAlmostEqual(total, sum(self.hasil["saw"]["skor"]), places=9)
++        porsi = sum(eng.rincian_kriteria(self.hasil, k)["statistik"]["porsi_skor_total"] for k in self.kodes)
++        self.assertAlmostEqual(porsi, 1.0, places=9)
++
++    def test_kode_tidak_dikenal(self):
++        with self.assertRaises(KeyError):
++            eng.rincian_kriteria(self.hasil, "C99")
++
++
++class TestDrillKategori(Dasar):
++    def test_jumlah_dan_urutan(self):
++        total = 0
++        for nama, _ in eng.KATEGORI_PRIORITAS:
++            d = eng.rincian_kategori(self.hasil, nama)
++            total += d["jumlah"]
++            self.assertEqual(d["total"], 50)
++            self.assertEqual(len(d["obat"]), d["jumlah"])
++            self.assertTrue(all(o["kategori"] == nama for o in d["obat"]))
++            ranks = [o["peringkat"] for o in d["obat"]]
++            self.assertEqual(ranks, sorted(ranks))
++            self.assertAlmostEqual(sum(k["porsi"] for k in d["komponen"]), 1.0, places=9)
++        self.assertEqual(total, 50)
++
++    def test_prioritas_tinggi_memuat_peringkat_teratas(self):
++        d = eng.rincian_kategori(self.hasil, "Prioritas Tinggi")
++        self.assertEqual(d["peringkat_awal"], 1)
++        self.assertGreater(d["skor_maks"], d["skor_min"])
++
++    def test_kategori_tidak_dikenal(self):
++        with self.assertRaises(KeyError):
++            eng.rincian_kategori(self.hasil, "Prioritas Super")
++
++
++class TestDrillObat(Dasar):
++    def test_komponen_menjumlah_ke_skor(self):
++        for alt in self.hasil["alternatif"]:
++            d = eng.rincian_skor_obat(self.hasil, alt["id"])
++            self.assertAlmostEqual(sum(k["kontribusi"] for k in d["komponen"]), d["skor"], places=12)
++            self.assertAlmostEqual(sum(k["porsi"] for k in d["komponen"]), 1.0, places=9)
++            self.assertEqual(len(d["komponen"]), len(self.kodes))
++
++    def test_cocok_dengan_ranking(self):
++        r = self.hasil["ranking"][7]
++        d = eng.rincian_skor_obat(self.hasil, r["id"])
++        self.assertEqual(d["peringkat"], r["peringkat"])
++        self.assertAlmostEqual(d["skor"], r["skor"], places=12)
++        self.assertEqual(d["kategori"], r["kategori"])
++        self.assertEqual(d["nama"], r["nama"])
++
++    def test_tetangga_peringkat(self):
++        puncak = eng.rincian_skor_obat(self.hasil, self.hasil["ranking"][0]["id"])
++        self.assertIsNone(puncak["atas"])
++        self.assertEqual(puncak["bawah"]["peringkat"], 2)
++        dasar = eng.rincian_skor_obat(self.hasil, self.hasil["ranking"][-1]["id"])
++        self.assertIsNone(dasar["bawah"])
++        self.assertEqual(dasar["atas"]["peringkat"], 49)
++        tengah = eng.rincian_skor_obat(self.hasil, self.hasil["ranking"][9]["id"])
++        self.assertEqual((tengah["atas"]["peringkat"], tengah["bawah"]["peringkat"]), (9, 11))
++        self.assertGreaterEqual(tengah["atas"]["selisih_skor"], 0)
++
++    def test_aturan_normalisasi_per_tipe(self):
++        d = eng.rincian_skor_obat(self.hasil, self.hasil["alternatif"][0]["id"])
++        for k in d["komponen"]:
++            if k["tipe"] == "Benefit":
++                self.assertEqual(k["aturan"], "x ÷ x maks")
++            else:
++                self.assertIn(k["aturan"], ("x min ÷ x", "x ≤ 0 → r = 1"))
++
++    def test_id_tidak_ada(self):
++        with self.assertRaises(KeyError):
++            eng.rincian_skor_obat(self.hasil, 424242)
++
++
++# ============================================================================
++class TestPreset(Dasar):
++    def test_preset_total_100_dan_kunci(self):
++        ps = eng.preset_bobot(self.hasil)
++        self.assertEqual([p["kunci"] for p in ps], ["aktual", "efisiensi", "prioritas", "seimbang"])
++        for p in ps:
++            self.assertAlmostEqual(sum(p["bobot_persen"]), 100.0, places=9)
++            self.assertEqual(len(p["bobot_persen"]), len(self.kodes))
++            self.assertTrue(p["tersedia"], p["kunci"])
++
++    def test_preset_aktual_sama_dengan_bobot_ahp(self):
++        aktual = eng.preset_bobot(self.hasil)[0]["bobot_persen"]
++        for a, b in zip(aktual, self.dasar_persen):
++            self.assertAlmostEqual(a, b, places=9)
++        sim = eng.simulasi_whatif(self.hasil, [x / 100 for x in aktual])
++        self.assertEqual(sim["berubah"], 0)
++        self.assertTrue(sim["identik"])
++
++    def test_efisiensi_menaikkan_bobot_cost(self):
++        ps = {p["kunci"]: p for p in eng.preset_bobot(self.hasil)}
++        tipe = self.hasil["saw"]["tipe"]
++        for j, t in enumerate(tipe):
++            if t == "Cost":
++                self.assertGreater(ps["efisiensi"]["bobot_persen"][j], self.dasar_persen[j])
++            else:
++                self.assertLess(ps["efisiensi"]["bobot_persen"][j], self.dasar_persen[j])
++
++    def test_prioritas_menaikkan_dua_bobot_terbesar(self):
++        ps = {p["kunci"]: p for p in eng.preset_bobot(self.hasil)}
++        atas = sorted(range(len(self.kodes)), key=lambda j: -self.dasar_persen[j])[:2]
++        for j in atas:
++            self.assertGreater(ps["prioritas"]["bobot_persen"][j], self.dasar_persen[j])
++
++    def test_seimbang_sama_rata(self):
++        seimbang = eng.preset_bobot(self.hasil)[-1]["bobot_persen"]
++        self.assertTrue(all(abs(x - 20.0) < 1e-9 for x in seimbang))
++
++    def test_preset_tidak_tersedia_bila_semua_benefit(self):
++        h = copy.deepcopy(self.hasil)
++        h["saw"]["tipe"] = ["Benefit"] * len(self.kodes)
++        efisiensi = {p["kunci"]: p for p in eng.preset_bobot(h)}["efisiensi"]
++        self.assertFalse(efisiensi["tersedia"])
++        self.assertIn("Cost", efisiensi["alasan"])
++
++
++# ============================================================================
++class TestWhatIfBobot(Dasar):
++    def test_bobot_dasar_tidak_mengubah_apa_pun(self):
++        sim = eng.simulasi_whatif(self.hasil)
++        self.assertTrue(sim["identik"])
++        self.assertEqual(sim["berubah"], 0)
++        for b in sim["baris"]:
++            self.assertEqual(b["arah"], "tetap")
++            self.assertEqual(b["selisih_peringkat"], 0)
++            self.assertAlmostEqual(b["selisih_skor"], 0.0, places=9)
++            self.assertFalse(b["kategori_berubah"])
++        self.assertFalse(sim["ringkasan"]["puncak_berubah"])
++
++    def test_konsisten_dengan_simulasi_bobot_lama(self):
++        """Tanpa ubah nilai, hasilnya harus identik dengan simulasi_bobot() yang sudah ada."""
++        mentah = [30, 30, 10, 10, 20]
++        lama = eng.simulasi_bobot(self.hasil, [x / 100 for x in mentah])
++        baru = eng.simulasi_whatif(self.hasil, [x / 100 for x in mentah])
++        a = {b["id"]: (b["peringkat_baru"], round(b["skor_baru"], 12)) for b in lama["baris"]}
++        b = {x["id"]: (x["peringkat_baru"], round(x["skor_baru"], 12)) for x in baru["baris"]}
++        self.assertEqual(a, b)
++        self.assertEqual(lama["berubah"], baru["berubah"])
++
++    def test_skenario_efisiensi_mengubah_peringkat(self):
++        p = {x["kunci"]: x for x in eng.preset_bobot(self.hasil)}["efisiensi"]
++        sim = eng.simulasi_whatif(self.hasil, [x / 100 for x in p["bobot_persen"]])
++        self.assertGreater(sim["berubah"], 0)
++        r = sim["ringkasan"]
++        self.assertEqual(r["naik"] + r["turun"] + r["tetap"], 50)
++        self.assertEqual(r["naik"] + r["turun"], sim["berubah"])
++        # peringkat simulasi adalah permutasi 1..N dan baris terurut
++        ranks = [b["peringkat_baru"] for b in sim["baris"]]
++        self.assertEqual(ranks, list(range(1, 51)))
++
++    def test_arah_dan_selisih_konsisten(self):
++        sim = eng.simulasi_whatif(self.hasil, [0.1, 0.1, 0.4, 0.3, 0.1])
++        for b in sim["baris"]:
++            self.assertEqual(b["selisih_peringkat"], b["peringkat_dasar"] - b["peringkat_baru"])
++            self.assertEqual(b["arah"], "naik" if b["selisih_peringkat"] > 0 else
++                             ("turun" if b["selisih_peringkat"] < 0 else "tetap"))
++            self.assertAlmostEqual(b["selisih_skor"], b["skor_baru"] - b["skor_dasar"], places=9)
++
++    def test_normalisasi_otomatis(self):
++        sim = eng.simulasi_whatif(self.hasil, [1, 1, 1, 1, 1], normalisasi=True)
++        self.assertAlmostEqual(sim["total_bobot"], 1.0, places=12)
++        self.assertAlmostEqual(sim["total_input_persen"], 500.0, places=9)
++        for w in sim["bobot_baru_persen"]:
++            self.assertAlmostEqual(w, 20.0, places=9)
++
++    def test_tanpa_normalisasi_total_harus_100(self):
++        with self.assertRaises(ValueError) as cm:
++            eng.simulasi_whatif(self.hasil, [0.3, 0.3, 0.3, 0.3, 0.3], normalisasi=False)
++        self.assertIn("100%", str(cm.exception))
++        ok = eng.simulasi_whatif(self.hasil, [0.4, 0.2, 0.2, 0.1, 0.1], normalisasi=False)
++        self.assertAlmostEqual(ok["total_bobot"], 1.0, places=12)
++        # toleransi pembulatan +-0,05%
++        eng.simulasi_whatif(self.hasil, [0.3333, 0.3333, 0.3333, 0.0, 0.0], normalisasi=False)
++
++    def test_bobot_tidak_valid(self):
++        for bad in ([1, 1, 1], [1, 1, 1, 1, -1], [0, 0, 0, 0, 0], [1, 1, 1, 1, float("nan")],
++                    [1, 1, 1, 1, float("inf")], [1, 1, 1, 1, "abc"]):
++            with self.assertRaises(ValueError, msg=str(bad)):
++                eng.simulasi_whatif(self.hasil, bad)
++
++
++class TestWhatIfNilaiObat(Dasar):
++    def _obat_tengah(self):
++        return self.hasil["ranking"][24]
++
++    def test_naik_persen_menaikkan_skor_benefit(self):
++        o = self._obat_tengah()
++        sim = eng.simulasi_whatif(self.hasil, None, [{"obat_id": o["id"], "kode": "C2", "mode": "persen", "nilai": 300}])
++        b = next(x for x in sim["baris"] if x["id"] == o["id"])
++        self.assertTrue(b["diubah"])
++        self.assertGreater(b["skor_baru"], b["skor_dasar"])
++        self.assertGreaterEqual(b["selisih_peringkat"], 0)
++        self.assertEqual(len(sim["ubah"]), 1)
++        self.assertAlmostEqual(sim["ubah"][0]["nilai_baru"], sim["ubah"][0]["nilai_lama"] * 4, places=6)
++        self.assertFalse(sim["identik"])
++
++    def test_cost_lebih_murah_menaikkan_skor(self):
++        o = self._obat_tengah()
++        sim = eng.simulasi_whatif(self.hasil, None, [{"obat_id": o["id"], "kode": "C4", "mode": "persen", "nilai": -50}])
++        b = next(x for x in sim["baris"] if x["id"] == o["id"])
++        self.assertGreater(b["skor_baru"], b["skor_dasar"])
++
++    def test_mode_nilai_absolut(self):
++        o = self._obat_tengah()
++        sim = eng.simulasi_whatif(self.hasil, None, [{"obat_id": o["id"], "kode": "C1", "mode": "nilai", "nilai": 99999}])
++        self.assertEqual(sim["ubah"][0]["nilai_baru"], 99999)
++        b = next(x for x in sim["baris"] if x["id"] == o["id"])
++        self.assertLessEqual(b["peringkat_baru"], b["peringkat_dasar"])
++        # obat lain ikut terpengaruh karena x_maks berubah -> skor mereka turun / tidak naik
++        lain = [x for x in sim["baris"] if x["id"] != o["id"]]
++        self.assertTrue(all(x["skor_baru"] <= x["skor_dasar"] + 1e-12 for x in lain))
++
++    def test_perubahan_nol_persen_tidak_mengubah(self):
++        o = self._obat_tengah()
++        sim = eng.simulasi_whatif(self.hasil, None, [{"obat_id": o["id"], "kode": "C3", "mode": "persen", "nilai": 0}])
++        self.assertEqual(sim["berubah"], 0)
++
++    def test_validasi_ubah(self):
++        o = self._obat_tengah()["id"]
++        dasar = {"obat_id": o, "kode": "C1", "mode": "persen", "nilai": 10}
++        gagal = [
++            {**dasar, "obat_id": 424242},
++            {**dasar, "kode": "C99"},
++            {**dasar, "mode": "kali"},
++            {**dasar, "nilai": "abc"},
++            {**dasar, "nilai": float("nan")},
++            {**dasar, "nilai": -101},
++            {**dasar, "nilai": 1001},
++            {**dasar, "mode": "nilai", "nilai": -1},
++        ]
++        for item in gagal:
++            with self.assertRaises(ValueError, msg=str(item)):
++                eng.simulasi_whatif(self.hasil, None, [item])
++        with self.assertRaises(ValueError):                      # ganda
++            eng.simulasi_whatif(self.hasil, None, [dasar, dasar])
++        banyak = [{**dasar, "obat_id": a["id"]} for a in self.hasil["alternatif"][:eng.MAKS_UBAH_NILAI + 1]]
++        with self.assertRaises(ValueError):
++            eng.simulasi_whatif(self.hasil, None, banyak)
++
++    def test_kombinasi_bobot_dan_nilai(self):
++        o = self._obat_tengah()
++        p = {x["kunci"]: x for x in eng.preset_bobot(self.hasil)}["efisiensi"]
++        sim = eng.simulasi_whatif(self.hasil, [x / 100 for x in p["bobot_persen"]],
++                                  [{"obat_id": o["id"], "kode": "C2", "mode": "persen", "nilai": 50}])
++        self.assertGreater(sim["berubah"], 0)
++        self.assertTrue(all(b["skor_baru"] > 0 for b in sim["baris"]))
++        self.assertEqual([b["peringkat_baru"] for b in sim["baris"]], list(range(1, 51)))
++
++    def test_kategori_dihitung_ulang(self):
++        o = self.hasil["ranking"][-1]                    # peringkat terakhir
++        sim = eng.simulasi_whatif(self.hasil, None, [
++            {"obat_id": o["id"], "kode": "C1", "mode": "nilai", "nilai": 10 ** 6},
++            {"obat_id": o["id"], "kode": "C2", "mode": "nilai", "nilai": 10 ** 9}])
++        b = next(x for x in sim["baris"] if x["id"] == o["id"])
++        self.assertEqual(b["kategori_dasar"], "Prioritas Rendah")
++        self.assertNotEqual(b["kategori_baru"], "Prioritas Rendah")
++        self.assertTrue(b["kategori_berubah"])
++        self.assertGreaterEqual(sim["ringkasan"]["kategori_berubah"], 1)
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)

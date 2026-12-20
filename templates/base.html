@@ -1,0 +1,60 @@
+{% from "partials/ikon.html" import ikon %}
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% if halaman %}{{ halaman.judul }} · {% endif %}{{ nama_apotek }}{% endblock %}</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/logo-apotek.png') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body data-csrf="{{ csrf_token() }}">
+{% if user %}
+  <div class="app">
+    {% include "partials/sidebar.html" %}
+    <div class="main">
+      {% include "partials/topbar.html" %}
+      <main class="konten" id="konten">
+        {% set pesan = get_flashed_messages(with_categories=true) %}
+        {% if pesan %}
+          <div class="flash-area" role="status" aria-live="polite">
+            {% for kategori, teks in pesan %}
+              {% set k = kategori if kategori in ['success', 'warning', 'error'] else 'info' %}
+              <div class="flash flash-{{ k }}"{% if k == 'error' %} role="alert"{% endif %}>
+                {{ ikon({'success': 'check', 'warning': 'alert', 'error': 'alert'}.get(k, 'info'), 20) }}
+                <div class="flash-teks">{{ teks }}</div>
+                <button type="button" class="flash-tutup" data-flash-tutup aria-label="Tutup pesan">{{ ikon("x", 16) }}</button>
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+
+        {% if halaman %}
+        <div class="page-head">
+          <div>
+            <h1>{{ halaman.judul }}</h1>
+            {% if halaman.subjudul %}<p>{{ halaman.subjudul }}</p>{% endif %}
+          </div>
+          <div class="page-aksi">{% block aksi %}{% endblock %}</div>
+        </div>
+        {% endif %}
+
+        {% block content %}{% endblock %}
+      </main>
+      <footer class="footer">{{ nama_apotek }} · {{ subjudul_apotek }}</footer>
+    </div>
+  </div>
+  {% include "partials/modal_konfirmasi.html" %}
+{% else %}
+  <main class="polos">
+    {% block polos %}{% endblock %}
+  </main>
+{% endif %}
+<script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

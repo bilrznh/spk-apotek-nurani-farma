@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% from "partials/util.html" import kosong_hasil, badge_kategori %}
+
+{% block aksi %}
+  <a class="btn btn-sekunder" href="{{ url_for('perhitungan_ahp') }}">{{ ikon("layers", 18) }}Bobot AHP</a>
+  <a class="btn" href="{{ url_for('perangkingan') }}">{{ ikon("trophy", 18) }}Lihat peringkat</a>
+{% endblock %}
+
+{% block content %}
+{% if not hasil %}
+  {{ kosong_hasil(galat, periode_aktif) }}
+{% else %}
+{% set saw = hasil.saw %}
+{% set kr = hasil.kriteria %}
+
+<div class="catatan mb-2">
+  <strong>Rumus SAW.</strong>
+  Benefit: <b>r = x ÷ x maks</b> &nbsp;·&nbsp; Cost: <b>r = x min ÷ x</b> (x min = nilai terkecil yang &gt; 0; bila x ≤ 0 maka r = 1)
+  &nbsp;·&nbsp; Skor: <b>V = Σ (bobot × r)</b>. Peringkat 1 = skor V tertinggi.
+</div>
+
+{# ---------- Parameter kriteria ---------- #}
+<section class="kartu">
+  <div class="kartu-kepala"><div><h2><span class="langkah-no">1</span>Bobot, tipe, dan nilai acuan kriteria</h2><p>Bobot dari AHP; nilai maks / min dipakai pada normalisasi.</p></div></div>
+  <div class="tabel-bungkus">
+    <table class="tabel-padat">
+      <thead><tr><th>Kode</th><th>Kriteria</th><th>Tipe</th><th class="angka">Bobot</th><th class="angka">x maks</th><th class="angka">x min (&gt; 0)</th></tr></thead>
+      <tbody>
+        {% for k in kr %}
+          {% set j = loop.index0 %}
+          <tr>
+            <td><strong>{{ k.kode }}</strong></td><td>{{ k.nama }}</td>
+            <td><span class="badge {{ 'badge-ok' if saw.tipe[j] == 'Benefit' else 'badge-warn' }}">{{ saw.tipe[j] }}</span></td>
+            <td class="angka">{{ saw.bobot[j]|dec(4) }}</td>
+            <td class="angka">{{ saw.maks[j]|angka }}</td>
+            <td class="angka">{{ saw.min_positif[j]|angka if saw.min_positif[j] is not none else '-' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{# ---------- Tabel per langkah ---------- #}
+{% macro kepala_obat() %}<th class="tengah">No</th><th>Nama obat</th>{% endmacro %}
+
+<section class="kartu mt-3">
+  <div class="kartu-kepala">
+    <div><h2><span class="langkah-no">2</span>Matriks keputusan (x)</h2><p>Nilai asli setiap obat pada tiap kriteria.</p></div>
+    <div class="input-ikon kotak-cari">{{ ikon("search", 18) }}<input type="search" placeholder="Cari obat…" data-cari="#tbl-x,#tbl-r,#tbl-v" aria-label="Cari obat pada semua tabel"></div>
+  </div>
+  <div class="tabel-bungkus tabel-gulir">
+    <table class="tabel-padat" id="tbl-x">
+      <thead><tr>{{ kepala_obat() }}{% for k in kr %}<th class="angka" title="{{ k.nama }}">{{ k.kode }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for b in baris %}
+          <tr><td class="tengah">{{ b.no }}</td><td>{{ b.nama }}</td>{% for v in b.x %}<td class="angka">{{ v|angka }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2><span class="langkah-no">3</span>Matriks ternormalisasi (r)</h2><p>Setiap nilai diskalakan ke rentang 0–1 sesuai tipe kriteria.</p></div></div>
+  <div class="tabel-bungkus tabel-gulir">
+    <table class="tabel-padat" id="tbl-r">
+      <thead><tr>{{ kepala_obat() }}{% for k in kr %}<th class="angka" title="{{ k.nama }} ({{ saw.tipe[loop.index0] }})">{{ k.kode }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for b in baris %}
+          <tr><td class="tengah">{{ b.no }}</td><td>{{ b.nama }}</td>{% for v in b.r %}<td class="angka">{{ v|dec(4) }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="kartu mt-3">
+  <div class="kartu-kepala"><div><h2><span class="langkah-no">4</span>Nilai terbobot &amp; skor preferensi (V)</h2><p>Bobot × r untuk tiap kriteria, dijumlahkan menjadi V. Klik judul kolom untuk mengurutkan.</p></div></div>
+  <div class="tabel-bungkus tabel-gulir">
+    <table class="tabel-padat" id="tbl-v">
+      <thead><tr>{{ kepala_obat() }}{% for k in kr %}<th class="angka" title="{{ k.nama }}">{{ k.kode }}</th>{% endfor %}<th class="angka urut" data-urut="angka" tabindex="0">Skor V</th><th class="tengah urut" data-urut="angka" tabindex="0">Peringkat</th><th>Kategori</th></tr></thead>
+      <tbody>
+        {% for b in baris %}
+          <tr>
+            <td class="tengah">{{ b.no }}</td><td>{{ b.nama }}</td>
+            {% for v in b.terbobot %}<td class="angka">{{ v|dec(4) }}</td>{% endfor %}
+            <td class="angka" data-nilai="{{ b.skor }}"><strong>{{ b.skor|dec(4) }}</strong></td>
+            <td class="tengah" data-nilai="{{ b.peringkat }}"><strong>{{ b.peringkat }}</strong></td>
+            <td>{{ badge_kategori(b.kategori) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

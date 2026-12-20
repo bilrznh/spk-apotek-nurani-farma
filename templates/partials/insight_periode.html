@@ -1,0 +1,21 @@
+{# Isi insight periode. Butuh variabel: ip (hasil eng.insight_periode).
+   ip_tanpa_paragraf = true -> hanya temuan dan saran (dipakai pada Report yang sudah punya paragraf ringkasan). #}
+{% if not ip_tanpa_paragraf %}
+  {% for par in ip.paragraf %}<p class="insight-par">{{ par }}</p>{% endfor %}
+{% endif %}
+<div class="insight-kolom">
+  <div>
+    <h3 class="insight-sub">Temuan penting</h3>
+    {% if ip.temuan %}
+      <ul class="temuan-daftar">
+        {% for t in ip.temuan %}<li class="{{ t.jenis }}">{{ t.teks }}</li>{% endfor %}
+      </ul>
+    {% else %}<p class="kecil mb-0">Belum ada temuan khusus pada periode ini.</p>{% endif %}
+  </div>
+  <div>
+    <h3 class="insight-sub">Saran tindakan</h3>
+    {% if ip.saran %}
+      <ol class="saran-daftar">{% for t in ip.saran %}<li>{{ t }}</li>{% endfor %}</ol>
+    {% else %}<p class="kecil mb-0">Belum ada saran tindakan.</p>{% endif %}
+  </div>
+</div>

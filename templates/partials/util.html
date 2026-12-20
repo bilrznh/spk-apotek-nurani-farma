@@ -1,0 +1,36 @@
+{% from "partials/ikon.html" import ikon %}
+{#- Makro kecil dipakai lintas halaman:
+    {% from "partials/util.html" import num, badge_kategori, badge_status %}
+    num(x)            : angka untuk isian formulir (4600.0 -> 4600, 2.5 -> 2,5 [koma desimal, dibaca parse_angka])
+    badge_kategori(k) : 'Prioritas Tinggi' -> lencana hijau 'Tinggi', dst.
+    badge_status(s)   : Berhasil / Peringatan / Gagal -#}
+{%- macro num(x) -%}
+{%- if x is none or x == '' -%}
+{%- elif x == x|int -%}{{ x|int }}
+{%- else -%}{{ x|string|replace('.', ',') }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro badge_kategori(k) -%}
+<span class="badge {{ 'badge-ok' if k == 'Prioritas Tinggi' else ('badge-abu' if k == 'Prioritas Rendah' else '') }}">{{ (k or '-')|replace('Prioritas ', '') }}</span>
+{%- endmacro -%}
+
+{%- macro badge_status(s) -%}
+<span class="badge {{ 'badge-ok' if s == 'Berhasil' else ('badge-warn' if s == 'Peringatan' else 'badge-bad') }}">{{ s }}</span>
+{%- endmacro -%}
+
+{#- Tampilan kosong untuk halaman yang butuh hasil perhitungan.
+    {{ kosong_hasil(galat, periode_aktif) }} -#}
+{%- macro kosong_hasil(galat, p) -%}
+<section class="kartu mt-3">
+  <div class="kosong">
+    {{ ikon("calculator", 40) }}
+    <h3>Perhitungan belum tersedia</h3>
+    <p>{% if galat %}{{ galat }}{% else %}Periode <strong>{{ p.nama }}</strong> memerlukan data obat, kriteria, dan penilaian AHP yang lengkap.{% endif %}</p>
+    <div class="page-aksi" style="justify-content:center">
+      <a class="btn btn-sekunder" href="{{ url_for('kriteria') }}">{{ ikon("sliders", 18) }}Kriteria</a>
+      <a class="btn" href="{{ url_for('data_obat') }}">{{ ikon("pill", 18) }}Data obat</a>
+    </div>
+  </div>
+</section>
+{%- endmacro -%}

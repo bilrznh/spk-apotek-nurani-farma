@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+{% block title %}{{ kode }} {{ judul }} · {{ nama_apotek }}{% endblock %}
+
+{% macro tampil() %}
+  <div class="kartu galat">
+    <div class="galat-kode">{{ kode }}</div>
+    <h1>{{ judul }}</h1>
+    <p>{{ pesan }}</p>
+    <div class="page-aksi">
+      {% if user %}
+        <a class="btn" href="{{ url_for('dashboard') }}">Ke dashboard</a>
+        <button type="button" class="btn btn-sekunder" onclick="history.back()">Kembali</button>
+      {% else %}
+        <a class="btn" href="{{ url_for('login') }}">Ke halaman masuk</a>
+      {% endif %}
+    </div>
+  </div>
+{% endmacro %}
+
+{% block content %}{{ tampil() }}{% endblock %}
+{% block polos %}{{ tampil() }}{% endblock %}

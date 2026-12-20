@@ -1,0 +1,35 @@
+{% from "partials/ikon.html" import ikon %}
+<aside class="sidebar" id="sidebar" aria-label="Menu utama">
+  <a class="brand" href="{{ url_for('dashboard') }}">
+    <span class="brand-logo"><img src="{{ url_for('static', filename='img/logo-apotek.png') }}" alt="" width="30" height="34"></span>
+    <span>
+      <strong>{{ nama_apotek }}</strong>
+      <small>{{ subjudul_apotek }}</small>
+    </span>
+  </a>
+
+  <nav class="nav">
+    {% for m in menu %}
+      <a class="nav-item{{ ' aktif' if m.aktif }}" href="{{ m.url }}"{% if m.aktif %} aria-current="page"{% endif %}>
+        {{ ikon(m.ikon) }}<span>{{ m.label }}</span>
+      </a>
+    {% endfor %}
+  </nav>
+
+  <div class="sidebar-foot">
+    <div class="akun">
+      <span class="avatar" aria-hidden="true">{{ user.inisial }}</span>
+      <div>
+        <div class="akun-nama">{{ user.nama_lengkap }}</div>
+        <div class="akun-role">
+          {{ user.role }}{% if not user.is_admin %} · hanya-baca{% endif %}
+        </div>
+      </div>
+    </div>
+    <form method="post" action="{{ url_for('logout') }}" data-konfirmasi="Keluar dari aplikasi?" data-konfirmasi-judul="Keluar" data-konfirmasi-tombol="Keluar">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-sekunder btn-blok">{{ ikon("logout", 18) }}Keluar</button>
+    </form>
+  </div>
+</aside>
+<div class="sidebar-tirai" data-menu-tutup></div>

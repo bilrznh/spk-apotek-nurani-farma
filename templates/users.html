@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% from "partials/ikon.html" import ikon %}
+
+{% block aksi %}
+  <button type="button" class="btn" data-modal-buka="dlg-user-tambah">{{ ikon("plus", 18) }}Pengguna baru</button>
+{% endblock %}
+
+{% block content %}
+<section class="kartu">
+  <div class="kartu-kepala">
+    <div>
+      <h2>Daftar pengguna</h2>
+      <p><strong>Admin</strong> dapat mengubah semua data. <strong>Owner</strong> hanya dapat melihat data dan laporan.</p>
+    </div>
+    <span class="pill pill-abu tanpa-titik">{{ daftar|length }} akun</span>
+  </div>
+  <div class="tabel-bungkus">
+    <table>
+      <thead>
+        <tr><th>Pengguna</th><th>Username</th><th>Role</th><th>Status</th><th>Dibuat</th><th class="aksi"><span class="sr-only">Aksi</span></th></tr>
+      </thead>
+      <tbody>
+        {% for u in daftar %}
+          {% set saya = u.id == user.id %}
+          <tr{% if saya %} class="sorot"{% endif %}>
+            <td style="min-width:200px">
+              <div class="flex items-center gap-1">
+                <span class="avatar" aria-hidden="true">{{ u.inisial }}</span>
+                <span><span class="nama-sel">{{ u.nama_lengkap }}</span>{% if saya %} <span class="badge badge-ok">Anda</span>{% endif %}</span>
+              </div>
+            </td>
+            <td>{{ u.username }}</td>
+            <td><span class="badge {{ 'badge-ok' if u.is_admin else '' }}">{{ u.role }}</span></td>
+            <td>{% if u.aktif %}<span class="pill pill-ok">Aktif</span>{% else %}<span class="pill pill-abu">Nonaktif</span>{% endif %}</td>
+            <td class="nowrap">{{ u.dibuat_pada|tgl('%d-%m-%Y') }}</td>
+            <td class="aksi">
+              <div class="aksi-baris">
+                <button type="button" class="btn btn-bersih btn-ikon" title="Ubah" aria-label="Ubah {{ u.username }}"
+                        data-modal-buka="dlg-user-edit" data-aksi="{{ url_for('user_edit', uid=u.id) }}"
+                        data-isi-username_tampil="{{ u.username }}" data-isi-nama_lengkap="{{ u.nama_lengkap }}"
+                        data-isi-role="{{ u.role }}" data-isi-aktif="{{ '1' if u.aktif else '0' }}" data-isi-password="">{{ ikon("edit", 18) }}</button>
+                {% if not saya %}
+                  <form method="post" action="{{ url_for('user_hapus', uid=u.id) }}"
+                        data-konfirmasi="Akun '{{ u.username }}' ({{ u.nama_lengkap }}) akan dihapus permanen dan tidak dapat masuk lagi."
+                        data-konfirmasi-judul="Hapus pengguna" data-konfirmasi-tombol="Hapus" data-konfirmasi-bahaya="1">
+                    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-bersih btn-ikon" title="Hapus" aria-label="Hapus {{ u.username }}">{{ ikon("trash", 18) }}</button>
+                  </form>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div class="catatan mt-2">{{ ikon("shield", 16) }} Minimal satu Administrator aktif harus tersisa, dan Anda tidak dapat menonaktifkan atau menghapus akun sendiri. Password disimpan dalam bentuk hash.</div>
+
+{# ---------- Modal: pengguna baru ---------- #}
+<dialog id="dlg-user-tambah" aria-labelledby="dlg-user-tambah-judul">
+  <form method="post" action="{{ url_for('user_tambah') }}" autocomplete="off">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="dialog-kepala">
+      <h2 id="dlg-user-tambah-judul">Pengguna baru</h2>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+    </div>
+    <div class="dialog-isi">
+      <div class="medan">
+        <label for="ut-username">Username</label>
+        <input type="text" id="ut-username" name="username" minlength="3" maxlength="50" pattern="[A-Za-z0-9_.\-]{3,50}" required autocomplete="off">
+        <small>3–50 karakter: huruf, angka, titik, garis bawah, atau strip.</small>
+      </div>
+      <div class="medan">
+        <label for="ut-nama">Nama lengkap</label>
+        <input type="text" id="ut-nama" name="nama_lengkap" maxlength="100" required>
+      </div>
+      <div class="baris-form">
+        <div class="medan">
+          <label for="ut-role">Role</label>
+          <select id="ut-role" name="role">
+            {% for r in roles %}<option value="{{ r }}"{{ ' selected' if r == 'Owner' }}>{{ r }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="medan">
+          <label for="ut-password">Password</label>
+          <input type="password" id="ut-password" name="password" minlength="6" required autocomplete="new-password">
+          <small>Minimal 6 karakter.</small>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-sekunder" data-modal-tutup>Batal</button>
+      <button type="submit" class="btn">Tambah</button>
+    </div>
+  </form>
+</dialog>
+
+{# ---------- Modal: ubah pengguna ---------- #}
+<dialog id="dlg-user-edit" aria-labelledby="dlg-user-edit-judul">
+  <form method="post" action="" autocomplete="off">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="dialog-kepala">
+      <h2 id="dlg-user-edit-judul">Ubah pengguna</h2>
+      <button type="button" class="btn btn-bersih btn-ikon" data-modal-tutup aria-label="Tutup">{{ ikon("x", 18) }}</button>
+    </div>
+    <div class="dialog-isi">
+      <div class="medan">
+        <label for="ue-username">Username</label>
+        <input type="text" id="ue-username" name="username_tampil" readonly tabindex="-1">
+      </div>
+      <div class="medan">
+        <label for="ue-nama">Nama lengkap</label>
+        <input type="text" id="ue-nama" name="nama_lengkap" maxlength="100" required>
+      </div>
+      <div class="baris-form">
+        <div class="medan">
+          <label for="ue-role">Role</label>
+          <select id="ue-role" name="role">
+            {% for r in roles %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="medan">
+          <label for="ue-password">Password baru</label>
+          <input type="password" id="ue-password" name="password" minlength="6" autocomplete="new-password">
+          <small>Kosongkan bila tidak diubah.</small>
+        </div>
+      </div>
+      <label class="cek"><input type="checkbox" name="aktif" value="1"> Akun aktif (dapat masuk)</label>
+    </div>
+    <div class="dialog-aksi">
+      <button type="button" class="btn btn-sekunder" data-modal-tutup>Batal</button>
+      <button type="submit" class="btn">Simpan</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
